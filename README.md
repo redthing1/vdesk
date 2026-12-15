@@ -63,10 +63,10 @@ vdesk process wait PROCESS_ID --timeout 30s
 vdesk process output PROCESS_ID
 ```
 
-Action batches are versioned JSON with a stable request ID (passed as a file or
-`-` for stdin, optionally saving the post-action screenshot with `--output`).
-They execute in order, report partial completion, and can reject work based on
-a stale input generation. See `vdesk batch --help` and `vdesk capabilities`.
+Action batches accept JSON from a file or `-` (with optional `--output`),
+execute in order, report partial completion, and support idempotent retries
+and stale-input checks. See `vdesk batch --help` and
+[doc/protocol.md](doc/protocol.md).
 
 ## Sessions
 

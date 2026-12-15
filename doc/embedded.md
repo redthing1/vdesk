@@ -26,6 +26,11 @@ dnf install -y --setopt=install_weak_deps=False \
 install -m 0755 vdesk /usr/local/bin/vdesk
 ```
 
+Add `chromium` if you want a browser; `vdesk launch chromium` resolves either
+`/usr/bin/chromium` or `/usr/bin/chromium-browser`, enables AT-SPI
+accessibility, and keeps Chromium's native sandbox when the container permits
+it.
+
 These commands work while building an image or inside an existing mutable
 mimchine. They do not change its user, home, workdir, entrypoint, or lifecycle.
 

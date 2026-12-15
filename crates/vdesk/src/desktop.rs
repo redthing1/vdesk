@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
+use std::fs;
 use std::io::{Read, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -681,9 +683,14 @@ impl DesktopDriver for X11Driver {
 
     fn launch(&self, argv: &[String]) -> Result<u32> {
         let (program, args) = argv.split_first().context("application argv is empty")?;
-        let mut command = Command::new(program);
+        let mut command = if matches!(program.as_str(), "chromium" | "chromium-browser") {
+            chromium_command(args)?
+        } else {
+            let mut cmd = Command::new(program);
+            cmd.args(args);
+            cmd
+        };
         command
-            .args(args)
             .env("DISPLAY", &self.display)
             .env("NO_AT_BRIDGE", "0")
             .env("ACCESSIBILITY_ENABLED", "1");
@@ -733,6 +740,49 @@ impl DesktopDriver for X11Driver {
             truncated: snapshot.truncated,
         })
     }
+}
+
+pub fn chromium_command<I, S>(extra_args: I) -> Result<Command>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let binary = ["/usr/bin/chromium", "/usr/bin/chromium-browser"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+        .context("could not find Chromium (/usr/bin/chromium or /usr/bin/chromium-browser)")?;
+    let extra: Vec<OsString> =
+        extra_args.into_iter().map(|arg| arg.as_ref().to_os_string()).collect();
+    let mut command = Command::new(binary);
+    if chromium_needs_no_sandbox() && !extra.iter().any(|arg| arg == "--no-sandbox") {
+        command.arg("--no-sandbox");
+    }
+    command
+        .args([
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--password-store=basic",
+            "--force-renderer-accessibility",
+        ])
+        .args(extra);
+    Ok(command)
+}
+
+fn chromium_needs_no_sandbox() -> bool {
+    if fs::read_to_string("/proc/self/status").ok().is_some_and(|status| cap_bnd_is_empty(&status))
+    {
+        return true;
+    }
+    fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
+        .ok()
+        .is_some_and(|value| value.trim() == "0")
+}
+
+fn cap_bnd_is_empty(proc_status: &str) -> bool {
+    proc_status.lines().find_map(|line| line.strip_prefix("CapBnd:")).is_some_and(|hex| {
+        let trimmed = hex.trim();
+        !trimmed.is_empty() && trimmed.bytes().all(|byte| byte == b'0')
+    })
 }
 
 fn xdotool_reported_unknown_key(stderr: &str) -> bool {
@@ -1035,5 +1085,12 @@ mod tests {
         assert_eq!(split_ascii_lines("a\nb\tc"), vec!["a", "b\tc"]);
         assert_eq!(split_ascii_lines("a\r\nb\r\n"), vec!["a", "b", ""]);
         assert_eq!(split_ascii_lines("\n"), vec!["", ""]);
+    }
+
+    #[test]
+    fn cap_bnd_detection_distinguishes_dropped_and_normal_environments() {
+        assert!(cap_bnd_is_empty("CapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"));
+        assert!(!cap_bnd_is_empty("CapEff:\t0000000000000000\nCapBnd:\t00000000800405fb\n"));
+        assert!(!cap_bnd_is_empty("Name:\tvdesk\n"));
     }
 }

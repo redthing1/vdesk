@@ -1062,22 +1062,7 @@ async fn action(
 }
 
 async fn type_text(name: &str, args: TypeArgs, json_output: bool) -> Result<()> {
-    let text = match (args.text, args.stdin) {
-        (Some(text), false) => text,
-        (None, true) => {
-            let mut bytes = Vec::new();
-            io::stdin()
-                .take((vdesk_protocol::MAX_TEXT_BYTES + 1) as u64)
-                .read_to_end(&mut bytes)
-                .context("read text from stdin")?;
-            if bytes.len() > vdesk_protocol::MAX_TEXT_BYTES {
-                bail!("stdin text exceeds the protocol limit");
-            }
-            String::from_utf8(bytes).context("stdin is not valid UTF-8")?
-        }
-        (None, false) => bail!("provide text or pass --stdin"),
-        (Some(_), true) => unreachable!("clap enforces the conflict"),
-    };
+    let text = read_bounded_text(args.text, args.stdin)?;
     action(
         name,
         vec![Action::TypeText { text, delay_ms: args.delay_ms }],
