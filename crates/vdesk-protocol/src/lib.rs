@@ -109,6 +109,8 @@ pub enum Action {
         button: MouseButton,
         #[serde(default = "default_click_count")]
         count: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<String>,
     },
     MouseDown {
         #[serde(default)]
@@ -125,10 +127,14 @@ pub enum Action {
         button: MouseButton,
         #[serde(default = "default_drag_duration_ms")]
         duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        modifiers: Vec<String>,
     },
     Scroll {
         dx: i32,
         dy: i32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Point>,
     },
     TypeText {
         text: String,
@@ -163,24 +169,33 @@ impl Action {
                 validate_point(geometry, Point { x: *x, y: *y })?;
                 validate_duration(*duration_ms)?;
             }
-            Self::Click { x, y, count, .. } => {
+            Self::Click { x, y, count, modifiers, .. } => {
                 validate_point(geometry, Point { x: *x, y: *y })?;
                 if !(1..=3).contains(count) {
                     return Err(ValidationError::ClickCountOutOfRange);
                 }
+                if !modifiers.is_empty() {
+                    validate_keys(modifiers)?;
+                }
             }
             Self::MouseDown { .. } | Self::MouseUp { .. } => {}
-            Self::Drag { from, to, duration_ms, .. } => {
+            Self::Drag { from, to, duration_ms, modifiers, .. } => {
                 validate_point(geometry, *from)?;
                 validate_point(geometry, *to)?;
                 validate_duration(*duration_ms)?;
+                if !modifiers.is_empty() {
+                    validate_keys(modifiers)?;
+                }
             }
-            Self::Scroll { dx, dy } => {
+            Self::Scroll { dx, dy, at } => {
                 if *dx == 0 && *dy == 0 {
                     return Err(ValidationError::EmptyScroll);
                 }
                 if dx.unsigned_abs() > 10_000 || dy.unsigned_abs() > 10_000 {
                     return Err(ValidationError::ScrollOutOfRange);
+                }
+                if let Some(point) = at {
+                    validate_point(geometry, *point)?;
                 }
             }
             Self::TypeText { text, delay_ms } => {
@@ -815,7 +830,13 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             request_id: "spaces are not okay".into(),
             expected_input_generation: None,
-            actions: vec![Action::Click { x: 1280, y: 0, button: MouseButton::Left, count: 1 }],
+            actions: vec![Action::Click {
+                x: 1280,
+                y: 0,
+                button: MouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            }],
             stop_on_error: true,
             observe: ObserveMode::Final,
         };
@@ -868,5 +889,38 @@ mod tests {
             ..base
         };
         balanced.validate(geometry()).unwrap();
+    }
+
+    #[test]
+    fn targeted_scroll_and_pointer_modifiers_are_validated() {
+        let geometry = geometry();
+        let valid_scroll: Action =
+            serde_json::from_str(r#"{"type":"scroll","dx":0,"dy":-5,"at":{"x":100,"y":200}}"#)
+                .unwrap();
+        valid_scroll.validate(geometry).unwrap();
+
+        let bad_scroll: Action =
+            serde_json::from_str(r#"{"type":"scroll","dx":0,"dy":5,"at":{"x":1280,"y":0}}"#)
+                .unwrap();
+        assert_eq!(
+            bad_scroll.validate(geometry),
+            Err(ValidationError::CoordinateOutOfBounds { x: 1280, y: 0 })
+        );
+
+        let valid_click: Action =
+            serde_json::from_str(r#"{"type":"click","x":10,"y":20,"modifiers":["CTRL","SHIFT"]}"#)
+                .unwrap();
+        valid_click.validate(geometry).unwrap();
+
+        let bad_click: Action =
+            serde_json::from_str(r#"{"type":"click","x":10,"y":20,"modifiers":["bad key"]}"#)
+                .unwrap();
+        assert_eq!(bad_click.validate(geometry), Err(ValidationError::InvalidKey));
+
+        let valid_drag: Action = serde_json::from_str(
+            r#"{"type":"drag","from":{"x":1,"y":2},"to":{"x":3,"y":4},"modifiers":["ALT"]}"#,
+        )
+        .unwrap();
+        valid_drag.validate(geometry).unwrap();
     }
 }

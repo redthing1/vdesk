@@ -89,6 +89,8 @@ if VDESK_STATE_DIR="$state" "$binary" --session "$session" move 1024 768 >/dev/n
 fi
 VDESK_STATE_DIR="$state" "$binary" --session "$session" drag 400 400 450 450 --duration-ms 100
 VDESK_STATE_DIR="$state" "$binary" --session "$session" scroll 1 1
+VDESK_STATE_DIR="$state" "$binary" --session "$session" scroll 0 -2 --at 320,240
+test "$(VDESK_STATE_DIR="$state" "$binary" --session "$session" cursor)" = 320,240
 VDESK_STATE_DIR="$state" "$binary" --session "$session" key ESC
 jq -n --arg request "e2e-input-families-$$" \
     '{protocol:2, request_id:$request,
@@ -143,6 +145,15 @@ sleep 0.2
 test "$(VDESK_STATE_DIR="$state" "$binary" --session "$session" clipboard get)" = "$(printf 'line1\nline!2')"
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" key NOTAREALKEYSYM \
     | jq -e '.status == "failed" and .failed == 1 and .actions[0].delivery == "refused"' >/dev/null
+mousepad_bounds=$(VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
+    | jq -r --arg id "$mousepad_id" '.windows[] | select(.id == $id) | "\(.bounds.x) \(.bounds.y) \(.bounds.width) \(.bounds.height)"')
+set -- $mousepad_bounds
+mx=$1; my=$2; mw=$3; mh=$4
+VDESK_STATE_DIR="$state" "$binary" --session "$session" drag $((mx + mw / 2)) $((my + mh / 2)) $((mx + mw / 2 + 60)) $((my + mh / 2 + 40)) --duration-ms 80 --mod ALT >/dev/null
+sleep 0.2
+moved_origin=$(VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
+    | jq -r --arg id "$mousepad_id" '.windows[] | select(.id == $id) | "\(.bounds.x),\(.bounds.y)"')
+test "$moved_origin" != "$mx,$my"
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
     | jq -e '.windows | any(.title | contains("Mousepad"))' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" a11y \

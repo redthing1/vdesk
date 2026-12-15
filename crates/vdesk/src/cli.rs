@@ -63,7 +63,7 @@ pub enum Commands {
     Move(MoveArgs),
     /// Drag between framebuffer coordinates.
     Drag(DragArgs),
-    /// Scroll on either axis.
+    /// Scroll on either axis (dx > 0 right, dy > 0 down).
     Scroll(ScrollArgs),
     /// Type text directly or from stdin.
     Type(TypeArgs),
@@ -189,6 +189,9 @@ pub struct ClickArgs {
     pub button: ButtonArg,
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=3))]
     pub count: u8,
+    /// Modifier key to hold during the click (repeatable, e.g. --mod CTRL).
+    #[arg(long = "mod", value_name = "KEY")]
+    pub modifiers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -216,12 +219,22 @@ pub struct DragArgs {
     pub button: ButtonArg,
     #[arg(long, default_value_t = 500)]
     pub duration_ms: u64,
+    /// Modifier key to hold during the drag (repeatable, e.g. --mod ALT).
+    #[arg(long = "mod", value_name = "KEY")]
+    pub modifiers: Vec<String>,
 }
 
 #[derive(Debug, Args)]
 pub struct ScrollArgs {
+    /// Horizontal wheel steps (positive scrolls right, negative scrolls left).
+    #[arg(allow_hyphen_values = true)]
     pub dx: i32,
+    /// Vertical wheel steps (positive scrolls down, negative scrolls up).
+    #[arg(allow_hyphen_values = true)]
     pub dy: i32,
+    /// Move the pointer to framebuffer X,Y before scrolling.
+    #[arg(long, value_name = "X,Y", value_parser = parse_point)]
+    pub at: Option<vdesk_protocol::Point>,
 }
 
 #[derive(Debug, Args)]
@@ -413,6 +426,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                     y: args.y,
                     button: args.button.into(),
                     count: args.count,
+                    modifiers: args.modifiers,
                 }],
                 json,
             )
@@ -434,13 +448,15 @@ pub async fn run(cli: Cli) -> Result<()> {
                     to: vdesk_protocol::Point { x: args.x2, y: args.y2 },
                     button: args.button.into(),
                     duration_ms: args.duration_ms,
+                    modifiers: args.modifiers,
                 }],
                 json,
             )
             .await
         }
         Commands::Scroll(args) => {
-            action(&session, vec![Action::Scroll { dx: args.dx, dy: args.dy }], json).await
+            action(&session, vec![Action::Scroll { dx: args.dx, dy: args.dy, at: args.at }], json)
+                .await
         }
         Commands::Type(args) => type_text(&session, args, json).await,
         Commands::Key(args) => {
@@ -1409,6 +1425,15 @@ fn find_in_path(command: &str) -> Option<PathBuf> {
     })
 }
 
+fn parse_point(value: &str) -> Result<vdesk_protocol::Point, String> {
+    let Some((x, y)) = value.split_once(',') else {
+        return Err("point must be X,Y".into());
+    };
+    let x: i32 = x.parse().map_err(|_| "x coordinate must be an integer")?;
+    let y: i32 = y.parse().map_err(|_| "y coordinate must be an integer")?;
+    Ok(vdesk_protocol::Point { x, y })
+}
+
 fn parse_size(value: &str) -> Result<(u32, u32), String> {
     let Some((width, height)) = value.split_once('x') else {
         return Err("size must be WIDTHxHEIGHT".into());
@@ -1520,5 +1545,34 @@ mod tests {
         assert!(is_safe_relative(Path::new("downloads/file.txt")));
         assert!(!is_safe_relative(Path::new("../secret")));
         assert!(!is_safe_relative(Path::new("/etc/passwd")));
+    }
+
+    #[test]
+    fn scroll_accepts_negative_deltas_and_target_point() {
+        let cli = Cli::try_parse_from(["vdesk", "scroll", "-2", "-5", "--at", "640,400"]).unwrap();
+        let Commands::Scroll(scroll) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!((scroll.dx, scroll.dy), (-2, -5));
+        assert_eq!(scroll.at, Some(vdesk_protocol::Point { x: 640, y: 400 }));
+        assert!(Cli::try_parse_from(["vdesk", "scroll", "0", "5", "--at", "640x400"]).is_err());
+    }
+
+    #[test]
+    fn click_and_drag_accept_repeatable_modifiers() {
+        let cli =
+            Cli::try_parse_from(["vdesk", "click", "10", "20", "--mod", "CTRL", "--mod", "SHIFT"])
+                .unwrap();
+        let Commands::Click(click) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(click.modifiers, ["CTRL", "SHIFT"]);
+
+        let cli =
+            Cli::try_parse_from(["vdesk", "drag", "1", "2", "3", "4", "--mod", "ALT"]).unwrap();
+        let Commands::Drag(drag) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(drag.modifiers, ["ALT"]);
     }
 }

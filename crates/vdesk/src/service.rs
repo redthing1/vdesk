@@ -1374,7 +1374,13 @@ mod tests {
             protocol: PROTOCOL_VERSION,
             request_id: "req-1".into(),
             expected_input_generation: Some(0),
-            actions: vec![Action::Click { x: 0, y: 0, button: MouseButton::Left, count: 1 }],
+            actions: vec![Action::Click {
+                x: 0,
+                y: 0,
+                button: MouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            }],
             stop_on_error: true,
             observe: ObserveMode::None,
         };

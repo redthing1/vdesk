@@ -303,6 +303,35 @@ impl X11Driver {
         Cow::Borrowed(canonical)
     }
 
+    fn with_modifiers<F>(&self, modifiers: &[String], body: F) -> Result<()>
+    where
+        F: FnOnce() -> Result<()>,
+    {
+        let mut pressed = Vec::with_capacity(modifiers.len());
+        let mut result = Ok(());
+        for key in modifiers {
+            let normalized = Self::normalize_key(key);
+            if let Err(error) =
+                self.run_xdotool(["keydown", normalized.as_ref()], "modifier key down")
+            {
+                result = Err(error);
+                break;
+            }
+            pressed.push(normalized);
+        }
+        if result.is_ok() {
+            result = body();
+        }
+        for key in pressed.iter().rev() {
+            if let Err(error) = self.run_xdotool(["keyup", key.as_ref()], "modifier key up")
+                && result.is_ok()
+            {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
     fn key_chord(keys: &[String]) -> String {
         keys.iter().map(|key| Self::normalize_key(key)).collect::<Vec<_>>().join("+")
     }
@@ -488,19 +517,21 @@ impl DesktopDriver for X11Driver {
             Action::Move { x, y, duration_ms } => {
                 self.move_pointer(Point { x: *x, y: *y }, *duration_ms)
             }
-            Action::Click { x, y, button, count } => {
+            Action::Click { x, y, button, count, modifiers } => {
                 self.move_pointer(Point { x: *x, y: *y }, 0)?;
-                self.run_xdotool(
-                    [
+                self.with_modifiers(modifiers, || {
+                    self.run_xdotool(
+                        [
+                            "click",
+                            "--repeat",
+                            &count.to_string(),
+                            "--delay",
+                            "80",
+                            Self::button_number(*button),
+                        ],
                         "click",
-                        "--repeat",
-                        &count.to_string(),
-                        "--delay",
-                        "80",
-                        Self::button_number(*button),
-                    ],
-                    "click",
-                )
+                    )
+                })
             }
             Action::MouseDown { button } => {
                 self.run_xdotool(["mousedown", Self::button_number(*button)], "mouse button down")
@@ -508,15 +539,23 @@ impl DesktopDriver for X11Driver {
             Action::MouseUp { button } => {
                 self.run_xdotool(["mouseup", Self::button_number(*button)], "mouse button up")
             }
-            Action::Drag { from, to, button, duration_ms } => {
+            Action::Drag { from, to, button, duration_ms, modifiers } => {
                 self.move_pointer(*from, 0)?;
-                self.run_xdotool(["mousedown", Self::button_number(*button)], "drag button down")?;
-                let result = self.move_pointer(*to, *duration_ms);
-                let release =
-                    self.run_xdotool(["mouseup", Self::button_number(*button)], "drag button up");
-                result.and(release)
+                self.with_modifiers(modifiers, || {
+                    self.run_xdotool(
+                        ["mousedown", Self::button_number(*button)],
+                        "drag button down",
+                    )?;
+                    let result = self.move_pointer(*to, *duration_ms);
+                    let release = self
+                        .run_xdotool(["mouseup", Self::button_number(*button)], "drag button up");
+                    result.and(release)
+                })
             }
-            Action::Scroll { dx, dy } => {
+            Action::Scroll { dx, dy, at } => {
+                if let Some(point) = at {
+                    self.move_pointer(*point, 0)?;
+                }
                 if *dy != 0 {
                     let button = if *dy > 0 { "5" } else { "4" };
                     self.run_xdotool(
@@ -556,31 +595,10 @@ impl DesktopDriver for X11Driver {
             Action::KeyUp { key } => {
                 self.run_xdotool(["keyup", Self::normalize_key(key).as_ref()], "key up")
             }
-            Action::Hold { keys, duration_ms } => {
-                let mut pressed = Vec::with_capacity(keys.len());
-                let mut result = Ok(());
-                for key in keys {
-                    let normalized = Self::normalize_key(key);
-                    if let Err(error) =
-                        self.run_xdotool(["keydown", normalized.as_ref()], "hold key down")
-                    {
-                        result = Err(error);
-                        break;
-                    }
-                    pressed.push(normalized);
-                }
-                if result.is_ok() {
-                    thread::sleep(Duration::from_millis(*duration_ms));
-                }
-                for key in pressed.iter().rev() {
-                    if let Err(error) = self.run_xdotool(["keyup", key.as_ref()], "hold key up")
-                        && result.is_ok()
-                    {
-                        result = Err(error);
-                    }
-                }
-                result
-            }
+            Action::Hold { keys, duration_ms } => self.with_modifiers(keys, || {
+                thread::sleep(Duration::from_millis(*duration_ms));
+                Ok(())
+            }),
             Action::Wait { duration_ms } => {
                 thread::sleep(Duration::from_millis(*duration_ms));
                 Ok(())
