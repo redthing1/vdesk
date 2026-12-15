@@ -297,7 +297,6 @@ pub struct Observation {
     pub cursor: Option<Point>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_window: Option<WindowSummary>,
-    pub accessibility: AccessibilityStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,14 +416,6 @@ pub struct ProcessOutput {
     pub process_id: String,
     pub output: String,
     pub truncated: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
-pub enum AccessibilityStatus {
-    Available { snapshot_id: String, node_count: u32 },
-    Degraded { reason: String },
-    Unavailable { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -818,6 +818,17 @@ async fn see(name: &str, args: SeeArgs, json_output: bool) -> Result<()> {
             bytes.len(),
             observation.image.sha256
         );
+        if let Some(window) = &observation.active_window {
+            println!(
+                "active window: {}\t{}x{}+{}+{}\t{}",
+                window.id,
+                window.bounds.width,
+                window.bounds.height,
+                window.bounds.x,
+                window.bounds.y,
+                window.title
+            );
+        }
         Ok(())
     }
 }

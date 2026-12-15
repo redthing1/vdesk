@@ -121,6 +121,10 @@ while test "$attempt" -lt 30; do
 done
 test -n "$mousepad_id"
 VDESK_STATE_DIR="$state" "$binary" --session "$session" windows --focus "$mousepad_id" >/dev/null
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" see --output "$temporary/mousepad.png" \
+    | jq -e --arg id "$mousepad_id" \
+        '.observation.active_window.id == $id and .observation.active_window.active == true and
+         (.observation | has("accessibility") | not)' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --session "$session" type 'Unicode — café ✓'
 sleep 0.3
 VDESK_STATE_DIR="$state" "$binary" --session "$session" key CTRL+A

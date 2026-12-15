@@ -27,6 +27,7 @@ pub struct DriverCapture {
     pub height: u32,
     pub cursor: Option<Point>,
     pub cursor_included: bool,
+    pub active_window: Option<WindowSummary>,
 }
 
 pub trait DesktopDriver: Send + Sync {
@@ -387,6 +388,9 @@ impl X11Driver {
             draw_cursor_marker(&mut image, local_cursor);
         }
 
+        let active_window =
+            active_window_summary(&connection, screen.root, self.geometry).ok().flatten();
+
         let mut png = Vec::new();
         PngEncoder::new(&mut png)
             .write_image(image.as_raw(), region.width, region.height, ColorType::Rgb8.into())
@@ -397,6 +401,7 @@ impl X11Driver {
             height: region.height,
             cursor: Some(desktop_cursor),
             cursor_included: request.include_cursor && cursor_visible,
+            active_window,
         })
     }
 
@@ -405,13 +410,8 @@ impl X11Driver {
             .with_context(|| format!("connect to X display {}", self.display))?;
         let root = connection.setup().roots[screen_number].root;
         let clients_atom = atom(&connection, b"_NET_CLIENT_LIST")?;
-        let active_atom = atom(&connection, b"_NET_ACTIVE_WINDOW")?;
-        let name_atom = atom(&connection, b"_NET_WM_NAME")?;
-        let utf8_atom = atom(&connection, b"UTF8_STRING")?;
-        let type_atom = atom(&connection, b"_NET_WM_WINDOW_TYPE")?;
-        let desktop_atom = atom(&connection, b"_NET_WM_WINDOW_TYPE_DESKTOP")?;
-        let dock_atom = atom(&connection, b"_NET_WM_WINDOW_TYPE_DOCK")?;
-        let active = window_property(&connection, root, active_atom)?.unwrap_or(0);
+        let atoms = WindowAtoms::intern(&connection)?;
+        let active = window_property(&connection, root, atoms.active)?.unwrap_or(0);
         let clients = connection
             .get_property(false, root, clients_atom, AtomEnum::WINDOW, 0, 16_384)
             .context("request X11 client list")?
@@ -422,56 +422,11 @@ impl X11Driver {
             .unwrap_or_default();
         let mut windows = Vec::with_capacity(clients.len());
         for window in clients {
-            let window_types = connection
-                .get_property(false, window, type_atom, AtomEnum::ATOM, 0, 32)?
-                .reply()?
-                .value32()
-                .map(Iterator::collect::<Vec<_>>)
-                .unwrap_or_default();
-            if window_types
-                .iter()
-                .any(|kind| matches!(*kind, value if value == desktop_atom || value == dock_atom))
+            if let Some(summary) =
+                window_summary(&connection, root, window, active, self.geometry, &atoms)?
             {
-                continue;
+                windows.push(summary);
             }
-            let geometry = match connection.get_geometry(window)?.reply() {
-                Ok(value) if value.width > 0 && value.height > 0 => value,
-                _ => continue,
-            };
-            let translated = connection
-                .translate_coordinates(window, root, 0, 0)?
-                .reply()
-                .context("translate window coordinates")?;
-            if i32::from(translated.dst_x) >= self.geometry.width as i32
-                || i32::from(translated.dst_y) >= self.geometry.height as i32
-                || i32::from(translated.dst_x) + i32::from(geometry.width) <= 0
-                || i32::from(translated.dst_y) + i32::from(geometry.height) <= 0
-            {
-                continue;
-            }
-            let title = text_property(&connection, window, name_atom, utf8_atom)?
-                .or_else(|| {
-                    text_property(
-                        &connection,
-                        window,
-                        AtomEnum::WM_NAME.into(),
-                        AtomEnum::STRING.into(),
-                    )
-                    .ok()
-                    .flatten()
-                })
-                .unwrap_or_default();
-            windows.push(WindowSummary {
-                id: format!("0x{window:x}"),
-                title,
-                bounds: Rect {
-                    x: i32::from(translated.dst_x),
-                    y: i32::from(translated.dst_y),
-                    width: u32::from(geometry.width),
-                    height: u32::from(geometry.height),
-                },
-                active: window == active,
-            });
         }
         Ok(windows)
     }
@@ -762,6 +717,98 @@ fn xdotool_reported_unknown_key(stderr: &str) -> bool {
 fn split_ascii_lines(text: &str) -> Vec<String> {
     let normalized = text.replace("\r\n", "\n");
     normalized.split(['\n', '\r']).map(str::to_owned).collect()
+}
+
+struct WindowAtoms {
+    active: Atom,
+    name: Atom,
+    utf8: Atom,
+    window_type: Atom,
+    desktop: Atom,
+    dock: Atom,
+}
+
+impl WindowAtoms {
+    fn intern<C: Connection>(connection: &C) -> Result<Self> {
+        Ok(Self {
+            active: atom(connection, b"_NET_ACTIVE_WINDOW")?,
+            name: atom(connection, b"_NET_WM_NAME")?,
+            utf8: atom(connection, b"UTF8_STRING")?,
+            window_type: atom(connection, b"_NET_WM_WINDOW_TYPE")?,
+            desktop: atom(connection, b"_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            dock: atom(connection, b"_NET_WM_WINDOW_TYPE_DOCK")?,
+        })
+    }
+}
+
+fn active_window_summary<C: Connection>(
+    connection: &C,
+    root: Window,
+    desktop: Geometry,
+) -> Result<Option<WindowSummary>> {
+    let atoms = WindowAtoms::intern(connection)?;
+    let Some(active) = window_property(connection, root, atoms.active)? else {
+        return Ok(None);
+    };
+    window_summary(connection, root, active, active, desktop, &atoms)
+}
+
+fn window_summary<C: Connection>(
+    connection: &C,
+    root: Window,
+    window: Window,
+    active: Window,
+    desktop: Geometry,
+    atoms: &WindowAtoms,
+) -> Result<Option<WindowSummary>> {
+    if window == 0 || window == root {
+        return Ok(None);
+    }
+    let window_types = connection
+        .get_property(false, window, atoms.window_type, AtomEnum::ATOM, 0, 32)?
+        .reply()?
+        .value32()
+        .map(Iterator::collect::<Vec<_>>)
+        .unwrap_or_default();
+    if window_types
+        .iter()
+        .any(|kind| matches!(*kind, value if value == atoms.desktop || value == atoms.dock))
+    {
+        return Ok(None);
+    }
+    let geometry = match connection.get_geometry(window)?.reply() {
+        Ok(value) if value.width > 0 && value.height > 0 => value,
+        _ => return Ok(None),
+    };
+    let translated = connection
+        .translate_coordinates(window, root, 0, 0)?
+        .reply()
+        .context("translate window coordinates")?;
+    if i32::from(translated.dst_x) >= desktop.width as i32
+        || i32::from(translated.dst_y) >= desktop.height as i32
+        || i32::from(translated.dst_x) + i32::from(geometry.width) <= 0
+        || i32::from(translated.dst_y) + i32::from(geometry.height) <= 0
+    {
+        return Ok(None);
+    }
+    let title = text_property(connection, window, atoms.name, atoms.utf8)?
+        .or_else(|| {
+            text_property(connection, window, AtomEnum::WM_NAME.into(), AtomEnum::STRING.into())
+                .ok()
+                .flatten()
+        })
+        .unwrap_or_default();
+    Ok(Some(WindowSummary {
+        id: format!("0x{window:x}"),
+        title,
+        bounds: Rect {
+            x: i32::from(translated.dst_x),
+            y: i32::from(translated.dst_y),
+            width: u32::from(geometry.width),
+            height: u32::from(geometry.height),
+        },
+        active: window == active,
+    }))
 }
 
 fn atom<C: Connection>(connection: &C, name: &[u8]) -> Result<Atom> {

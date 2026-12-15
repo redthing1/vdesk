@@ -24,12 +24,12 @@ use tokio::sync::Mutex;
 use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
 use vdesk_protocol::{
-    AccessibilitySnapshot, AccessibilityStatus, Action, ActionBatchRequest, ActionBatchResult,
-    ActionResult, ActionStatus, ApiError, BatchStatus, CapabilityReport, CaptureRequest,
-    ClipboardContent, CoordinateSpace, DeliveryStatus, EffectStatus, ErrorCode, ErrorEnvelope,
-    FileMetadata, FileScope, HealthResponse, ImageResource, LaunchRequest, LaunchResult,
-    Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest,
-    ProcessState, ProtocolLimits, WindowFocusRequest, WindowList,
+    AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult, ActionResult,
+    ActionStatus, ApiError, BatchStatus, CapabilityReport, CaptureRequest, ClipboardContent,
+    CoordinateSpace, DeliveryStatus, EffectStatus, ErrorCode, ErrorEnvelope, FileMetadata,
+    FileScope, HealthResponse, ImageResource, LaunchRequest, LaunchResult, Observation,
+    ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest, ProcessState,
+    ProtocolLimits, WindowFocusRequest, WindowList,
 };
 
 use crate::desktop::{DesktopDriver, DriverCapture};
@@ -1147,10 +1147,7 @@ async fn store_capture(
         geometry: state.driver.geometry(),
         image: metadata,
         cursor: capture.cursor,
-        active_window: None,
-        accessibility: AccessibilityStatus::Degraded {
-            reason: "bounded AT-SPI data is available from /v2/accessibility".into(),
-        },
+        active_window: capture.active_window,
     })
 }
 
@@ -1210,6 +1207,12 @@ mod tests {
                 height: 240,
                 cursor: Some(vdesk_protocol::Point { x: 0, y: 0 }),
                 cursor_included: false,
+                active_window: Some(vdesk_protocol::WindowSummary {
+                    id: "0x42".into(),
+                    title: "Mousepad".into(),
+                    bounds: vdesk_protocol::Rect { x: 10, y: 20, width: 200, height: 150 },
+                    active: true,
+                }),
             })
         }
 
@@ -1339,8 +1342,14 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let raw: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert!(raw.get("accessibility").is_none());
         let observation: Observation = serde_json::from_slice(&body).unwrap();
         assert_eq!(observation.image.byte_length, 8);
+        assert_eq!(
+            observation.active_window.as_ref().map(|window| window.id.as_str()),
+            Some("0x42")
+        );
 
         let response = app
             .oneshot(
