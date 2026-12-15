@@ -73,6 +73,22 @@ impl Rect {
         }
         Ok(())
     }
+
+    pub fn clamp_to(self, geometry: Geometry) -> Option<Self> {
+        let left = self.x.max(0);
+        let top = self.y.max(0);
+        let right = (i64::from(self.x) + i64::from(self.width)).min(i64::from(geometry.width));
+        let bottom = (i64::from(self.y) + i64::from(self.height)).min(i64::from(geometry.height));
+        if right <= i64::from(left) || bottom <= i64::from(top) {
+            return None;
+        }
+        Some(Self {
+            x: left,
+            y: top,
+            width: u32::try_from(right - i64::from(left)).ok()?,
+            height: u32::try_from(bottom - i64::from(top)).ok()?,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -323,6 +339,8 @@ pub struct ImageResource {
     pub sha256: String,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<Rect>,
     pub coordinate_space: CoordinateSpace,
     pub cursor_included: bool,
     pub href: String,
@@ -332,7 +350,6 @@ pub struct ImageResource {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CoordinateSpace {
     Desktop { display_id: String },
-    Window { window_id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -871,6 +888,11 @@ mod tests {
             Rect { x: 1279, y: 799, width: u32::MAX, height: 1 }.validate(geometry()),
             Err(ValidationError::RegionOutOfBounds)
         );
+        assert_eq!(
+            Rect { x: -10, y: 20, width: 100, height: 900 }.clamp_to(geometry()),
+            Some(Rect { x: 0, y: 20, width: 90, height: 780 })
+        );
+        assert_eq!(Rect { x: 1280, y: 0, width: 50, height: 50 }.clamp_to(geometry()), None);
     }
 
     #[test]

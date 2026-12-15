@@ -189,11 +189,15 @@ impl DesktopClient {
         Ok(bytes.to_vec())
     }
 
-    pub async fn observe(&self, include_cursor: bool) -> Result<Observation> {
+    pub async fn observe(
+        &self,
+        include_cursor: bool,
+        region: Option<vdesk_protocol::Rect>,
+    ) -> Result<Observation> {
         self.json(
             Method::POST,
             "/v2/observations",
-            Some(&CaptureRequest { protocol: PROTOCOL_VERSION, region: None, include_cursor }),
+            Some(&CaptureRequest { protocol: PROTOCOL_VERSION, region, include_cursor }),
         )
         .await
     }

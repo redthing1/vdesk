@@ -33,14 +33,17 @@ Images are engine-local, so build and open with the same engine.
 
 ```sh
 vdesk see --output desktop.png --include-cursor
-vdesk click 612 438
+vdesk see --window WINDOW_ID --output window.png
+vdesk click 612 438 --output after.png
+vdesk scroll 0 6 --at 612,438
 vdesk type 'Hello, desktop'
 vdesk key CTRL+S
 ```
 
-Coordinates refer to the original screenshot, with `(0,0)` at its top-left.
-Use `--json` for machine-readable output and `--session NAME` for another
-desktop.
+Coordinates refer to desktop framebuffer pixels, with `(0,0)` at the top-left.
+Cropped captures (`--region X,Y,W,H` or `--window WINDOW_ID`) report their
+desktop origin so you can add `(x,y)` back to desktop coordinates. Use `--json`
+for machine-readable output and `--session NAME` for another desktop.
 
 Useful structured operations:
 
@@ -48,7 +51,7 @@ Useful structured operations:
 vdesk capabilities
 vdesk windows
 vdesk windows --focus WINDOW_ID
-vdesk a11y
+vdesk a11y --active
 vdesk clipboard get
 vdesk launch mousepad
 
@@ -60,9 +63,10 @@ vdesk process wait PROCESS_ID --timeout 30s
 vdesk process output PROCESS_ID
 ```
 
-Action batches are versioned JSON with a stable request ID. They execute in
-order, report partial completion, and can reject work based on a stale input
-generation. See `vdesk batch --help` and `vdesk capabilities`.
+Action batches are versioned JSON with a stable request ID (passed as a file or
+`-` for stdin, optionally saving the post-action screenshot with `--output`).
+They execute in order, report partial completion, and can reject work based on
+a stale input generation. See `vdesk batch --help` and `vdesk capabilities`.
 
 ## Sessions
 

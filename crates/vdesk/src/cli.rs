@@ -190,6 +190,12 @@ pub struct SeeArgs {
     pub output: PathBuf,
     #[arg(long)]
     pub include_cursor: bool,
+    /// Capture a cropped desktop region as X,Y,W,H.
+    #[arg(long, value_name = "X,Y,W,H", value_parser = parse_region, conflicts_with = "window")]
+    pub region: Option<vdesk_protocol::Rect>,
+    /// Capture the visible crop of a window ID from `vdesk windows`.
+    #[arg(long, value_name = "WINDOW_ID", conflicts_with = "region")]
+    pub window: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -943,7 +949,26 @@ fn quote_compact(value: &str, max_chars: usize) -> String {
 
 async fn see(name: &str, args: SeeArgs, json_output: bool) -> Result<()> {
     let client = load_client(name).await?;
-    let observation = client.observe(args.include_cursor).await?;
+    let region = match (args.region, args.window) {
+        (Some(region), None) => Some(region),
+        (None, Some(window_id)) => {
+            let capabilities = client.capabilities().await?;
+            let list = client.windows().await?;
+            let window = list
+                .windows
+                .into_iter()
+                .find(|entry| entry.id.eq_ignore_ascii_case(&window_id))
+                .with_context(|| format!("window '{window_id}' not found"))?;
+            let clamped = window
+                .bounds
+                .clamp_to(capabilities.geometry)
+                .with_context(|| format!("window '{window_id}' has no visible pixels"))?;
+            Some(clamped)
+        }
+        (None, None) => None,
+        (Some(_), Some(_)) => unreachable!("clap enforces the conflict"),
+    };
+    let observation = client.observe(args.include_cursor, region).await?;
     let bytes = client.image(&observation).await?;
     write_atomic(&args.output, &bytes)?;
     if json_output {
@@ -967,6 +992,12 @@ fn print_observation_written(
         byte_len,
         observation.image.sha256
     );
+    if let Some(region) = observation.image.region {
+        println!(
+            "region: {},{} {}x{} (add {},{} for desktop coordinates)",
+            region.x, region.y, region.width, region.height, region.x, region.y
+        );
+    }
     if let Some(window) = &observation.active_window {
         println!(
             "active window: {}\t{}x{}+{}+{}\t{}",
@@ -982,7 +1013,7 @@ fn print_observation_written(
 
 async fn cursor(name: &str, json_output: bool) -> Result<()> {
     let client = load_client(name).await?;
-    let observation = client.observe(false).await?;
+    let observation = client.observe(false, None).await?;
     let output = json!({
         "cursor": observation.cursor,
         "input_generation": observation.input_generation,
@@ -1610,6 +1641,21 @@ fn find_in_path(command: &str) -> Option<PathBuf> {
     })
 }
 
+fn parse_region(value: &str) -> Result<vdesk_protocol::Rect, String> {
+    let parts: Vec<&str> = value.split(',').collect();
+    if parts.len() != 4 {
+        return Err("region must be X,Y,W,H".into());
+    }
+    let x: i32 = parts[0].parse().map_err(|_| "region x must be an integer")?;
+    let y: i32 = parts[1].parse().map_err(|_| "region y must be an integer")?;
+    let width: u32 = parts[2].parse().map_err(|_| "region width must be a positive integer")?;
+    let height: u32 = parts[3].parse().map_err(|_| "region height must be a positive integer")?;
+    if width == 0 || height == 0 {
+        return Err("region width and height must be positive".into());
+    }
+    Ok(vdesk_protocol::Rect { x, y, width, height })
+}
+
 fn parse_point(value: &str) -> Result<vdesk_protocol::Point, String> {
     let Some((x, y)) = value.split_once(',') else {
         return Err("point must be X,Y".into());
@@ -1862,5 +1908,38 @@ mod tests {
         };
         assert_eq!(launch.application, "chromium");
         assert_eq!(launch.args, ["--incognito", "https://example.com"]);
+    }
+
+    #[test]
+    fn see_accepts_region_or_window_mutually_exclusively() {
+        let cli = Cli::try_parse_from(["vdesk", "see", "--region", "10,20,300,200"]).unwrap();
+        let Commands::See(see) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(
+            see.region,
+            Some(vdesk_protocol::Rect { x: 10, y: 20, width: 300, height: 200 })
+        );
+        assert!(see.window.is_none());
+
+        let cli = Cli::try_parse_from(["vdesk", "see", "--window", "0x1e00003"]).unwrap();
+        let Commands::See(see) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(see.window.as_deref(), Some("0x1e00003"));
+        assert!(see.region.is_none());
+
+        assert!(Cli::try_parse_from(["vdesk", "see", "--region", "10,20,0,200"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "vdesk",
+                "see",
+                "--region",
+                "10,20,100,100",
+                "--window",
+                "0x1e00003"
+            ])
+            .is_err()
+        );
     }
 }

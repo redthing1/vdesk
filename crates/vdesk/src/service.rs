@@ -1106,6 +1106,7 @@ async fn capture_observation(
     state: &Arc<ServiceState>,
     request: CaptureRequest,
 ) -> Result<Observation, ApiFailure> {
+    let region = request.region;
     let driver = Arc::clone(&state.driver);
     let capture = tokio::time::timeout(
         DRIVER_TIMEOUT,
@@ -1121,12 +1122,13 @@ async fn capture_observation(
     })?
     .map_err(|_| ApiFailure::internal("desktop capture worker failed"))?
     .map_err(|_| ApiFailure::internal("desktop capture failed"))?;
-    store_capture(state, capture).await
+    store_capture(state, capture, region).await
 }
 
 async fn store_capture(
     state: &Arc<ServiceState>,
     capture: DriverCapture,
+    region: Option<vdesk_protocol::Rect>,
 ) -> Result<Observation, ApiFailure> {
     let observation_id = state.observation_id.fetch_add(1, Ordering::SeqCst) + 1;
     let image_id = format!("img-{}-{observation_id}", state.config.runtime_generation);
@@ -1138,6 +1140,7 @@ async fn store_capture(
         sha256: digest,
         width: capture.width,
         height: capture.height,
+        region,
         coordinate_space: CoordinateSpace::Desktop { display_id: "primary".into() },
         cursor_included: capture.cursor_included,
         href: format!("/v2/images/{image_id}"),
@@ -1210,11 +1213,13 @@ mod tests {
             Geometry { width: 320, height: 240, dpi: 96, scale: 1 }
         }
 
-        fn capture(&self, _request: &CaptureRequest) -> anyhow::Result<DriverCapture> {
+        fn capture(&self, request: &CaptureRequest) -> anyhow::Result<DriverCapture> {
+            let (width, height) =
+                request.region.map_or((320, 240), |region| (region.width, region.height));
             Ok(DriverCapture {
                 png: b"fake-png".to_vec(),
-                width: 320,
-                height: 240,
+                width,
+                height,
                 cursor: Some(vdesk_protocol::Point { x: 0, y: 0 }),
                 cursor_included: false,
                 active_window: Some(vdesk_protocol::WindowSummary {
@@ -1405,12 +1410,40 @@ mod tests {
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
         let raw: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert!(raw.get("accessibility").is_none());
+        assert!(raw["image"].get("region").is_none());
         let observation: Observation = serde_json::from_slice(&body).unwrap();
         assert_eq!(observation.image.byte_length, 8);
+        assert_eq!(observation.image.region, None);
         assert_eq!(
             observation.active_window.as_ref().map(|window| window.id.as_str()),
             Some("0x42")
         );
+
+        let crop = vdesk_protocol::Rect { x: 10, y: 20, width: 100, height: 80 };
+        let crop_request = serde_json::to_vec(&CaptureRequest {
+            protocol: PROTOCOL_VERSION,
+            region: Some(crop),
+            include_cursor: false,
+        })
+        .unwrap();
+        let crop_response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v2/observations")
+                    .header(AUTHORIZATION, bearer())
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(crop_request))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(crop_response.status(), StatusCode::OK);
+        let crop_body = to_bytes(crop_response.into_body(), 64 * 1024).await.unwrap();
+        let cropped: Observation = serde_json::from_slice(&crop_body).unwrap();
+        assert_eq!(cropped.image.region, Some(crop));
+        assert_eq!((cropped.image.width, cropped.image.height), (100, 80));
 
         let response = app
             .oneshot(

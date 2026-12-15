@@ -135,7 +135,17 @@ VDESK_STATE_DIR="$state" "$binary" --session "$session" windows --focus "$mousep
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" see --output "$temporary/mousepad.png" \
     | jq -e --arg id "$mousepad_id" \
         '.observation.active_window.id == $id and .observation.active_window.active == true and
-         (.observation | has("accessibility") | not)' >/dev/null
+         (.observation | has("accessibility") | not) and
+         (.observation.image | has("region") | not)' >/dev/null
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" see --window "$mousepad_id" --output "$temporary/mousepad-crop.png" \
+    | jq -e '.observation.image.region != null and
+             .observation.image.width == .observation.image.region.width and
+             .observation.image.height == .observation.image.region.height' >/dev/null
+test -s "$temporary/mousepad-crop.png"
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" see --region 10,20,200,150 --output "$temporary/region-crop.png" \
+    | jq -e '.observation.image.region == {"x":10,"y":20,"width":200,"height":150} and
+             .observation.image.width == 200 and .observation.image.height == 150' >/dev/null
+test -s "$temporary/region-crop.png"
 VDESK_STATE_DIR="$state" "$binary" --session "$session" type 'Unicode — café ✓'
 sleep 0.3
 VDESK_STATE_DIR="$state" "$binary" --session "$session" key CTRL+A
