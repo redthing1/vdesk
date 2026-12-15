@@ -305,7 +305,7 @@ pub struct BatchArgs {
 #[derive(Debug, Args)]
 pub struct LaunchArgs {
     pub application: String,
-    #[arg(trailing_var_arg = true)]
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<String>,
 }
 
@@ -1845,5 +1845,22 @@ mod tests {
         assert!(rendered.contains(
             "focused: [n3] entry \"Search\" = \"hello\" @(126,301 185x22) [editable, focused]\n"
         ));
+    }
+
+    #[test]
+    fn launch_forwards_hyphenated_application_flags() {
+        let cli = Cli::try_parse_from([
+            "vdesk",
+            "launch",
+            "chromium",
+            "--incognito",
+            "https://example.com",
+        ])
+        .unwrap();
+        let Commands::Launch(launch) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(launch.application, "chromium");
+        assert_eq!(launch.args, ["--incognito", "https://example.com"]);
     }
 }

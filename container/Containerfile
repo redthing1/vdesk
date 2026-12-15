@@ -47,7 +47,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 1000 --shell /bin/bash vdesk \
     && install -d -o vdesk -g vdesk -m 0700 /run/vdesk /run/vdesk/user \
-    && install -d -o vdesk -g vdesk -m 0755 /workspace /downloads \
+    && install -d -o vdesk -g vdesk -m 0755 /workspace /downloads /home/vdesk/.config \
+    && ln -s /downloads /home/vdesk/Downloads \
+    && printf 'XDG_DOWNLOAD_DIR="/downloads"\n' > /home/vdesk/.config/user-dirs.dirs \
+    && chown vdesk:vdesk /home/vdesk/.config/user-dirs.dirs \
     && ln -s /usr/local/bin/vdesk /usr/local/bin/vdesk-chromium \
     && ln -s /usr/local/bin/vdesk-chromium /usr/local/bin/chromium
 

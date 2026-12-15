@@ -18,8 +18,13 @@ async fn main() {
         Some("chromium" | "vdesk-chromium")
     ) {
         let error = std::process::Command::new("/usr/bin/chromium")
-            .arg("--no-sandbox")
-            .arg("--force-renderer-accessibility")
+            .args([
+                "--no-sandbox",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--password-store=basic",
+                "--force-renderer-accessibility",
+            ])
             .args(std::env::args_os().skip(1))
             .exec();
         eprintln!("error: could not launch Chromium: {error}");
