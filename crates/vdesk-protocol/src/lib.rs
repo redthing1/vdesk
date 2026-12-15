@@ -3,7 +3,6 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub const PROTOCOL_VERSION: u16 = 2;
 pub const MAX_ACTIONS_PER_BATCH: usize = 64;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_KEYS_PER_CHORD: usize = 8;
@@ -103,8 +102,8 @@ pub enum MouseButton {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObserveMode {
-    None,
     #[default]
+    None,
     Final,
     Each,
 }
@@ -263,9 +262,9 @@ impl Action {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionBatchRequest {
-    pub protocol: u16,
-    pub request_id: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_input_generation: Option<u64>,
     pub actions: Vec<Action>,
     #[serde(default = "default_true")]
@@ -276,8 +275,9 @@ pub struct ActionBatchRequest {
 
 impl ActionBatchRequest {
     pub fn validate(&self, geometry: Geometry) -> Result<(), ValidationError> {
-        validate_protocol(self.protocol)?;
-        validate_request_id(&self.request_id)?;
+        if let Some(request_id) = &self.request_id {
+            validate_request_id(request_id)?;
+        }
         if self.actions.is_empty() {
             return Err(ValidationError::EmptyBatch);
         }
@@ -295,7 +295,6 @@ impl ActionBatchRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureRequest {
-    pub protocol: u16,
     #[serde(default)]
     pub region: Option<Rect>,
     #[serde(default)]
@@ -304,7 +303,6 @@ pub struct CaptureRequest {
 
 impl CaptureRequest {
     pub fn validate(&self, geometry: Geometry) -> Result<(), ValidationError> {
-        validate_protocol(self.protocol)?;
         geometry.validate()?;
         if let Some(region) = self.region {
             region.validate(geometry)?;
@@ -316,7 +314,6 @@ impl CaptureRequest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Observation {
-    pub protocol: u16,
     pub session_id: String,
     pub runtime_generation: u64,
     pub observation_id: u64,
@@ -364,35 +361,30 @@ pub struct WindowSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowList {
-    pub protocol: u16,
     pub windows: Vec<WindowSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WindowFocusRequest {
-    pub protocol: u16,
     pub window_id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipboardContent {
-    pub protocol: u16,
     pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchRequest {
-    pub protocol: u16,
     pub argv: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaunchResult {
-    pub protocol: u16,
     pub pid: u32,
 }
 
@@ -406,7 +398,6 @@ pub enum FileScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileMetadata {
-    pub protocol: u16,
     pub scope: FileScope,
     pub path: String,
     pub byte_length: u64,
@@ -416,7 +407,6 @@ pub struct FileMetadata {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessSpawnRequest {
-    pub protocol: u16,
     pub argv: Vec<String>,
     #[serde(default)]
     pub cwd: Option<FileScope>,
@@ -432,7 +422,6 @@ pub enum ProcessState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessInfo {
-    pub protocol: u16,
     pub process_id: String,
     pub pid: u32,
     pub state: ProcessState,
@@ -444,7 +433,6 @@ pub struct ProcessInfo {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProcessOutput {
-    pub protocol: u16,
     pub process_id: String,
     pub output: String,
     pub truncated: bool,
@@ -482,7 +470,6 @@ pub struct AccessibilityNode {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessibilitySnapshot {
-    pub protocol: u16,
     pub snapshot_id: String,
     pub nodes: Vec<AccessibilityNode>,
     pub truncated: bool,
@@ -544,8 +531,8 @@ pub enum BatchStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActionBatchResult {
-    pub protocol: u16,
-    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     pub status: BatchStatus,
     pub requested: usize,
     pub executed: usize,
@@ -565,7 +552,6 @@ pub struct ActionBatchResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthResponse {
-    pub protocol: u16,
     pub ready: bool,
     pub session_id: String,
     pub runtime_generation: u64,
@@ -574,7 +560,6 @@ pub struct HealthResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CapabilityReport {
-    pub protocol: u16,
     pub geometry: Geometry,
     pub hardware_acceleration: bool,
     pub actions: Vec<String>,
@@ -622,7 +607,6 @@ pub struct ApiError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ErrorEnvelope {
-    pub protocol: u16,
     pub ok: bool,
     pub error: ApiError,
 }
@@ -630,7 +614,6 @@ pub struct ErrorEnvelope {
 impl ErrorEnvelope {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> Self {
         Self {
-            protocol: PROTOCOL_VERSION,
             ok: false,
             error: ApiError { code, message: message.into(), retryable: None, details: None },
         }
@@ -642,7 +625,6 @@ impl ErrorEnvelope {
 pub enum ErrorCode {
     Unauthorized,
     InvalidRequest,
-    UnsupportedProtocol,
     StaleObservation,
     Conflict,
     NotFound,
@@ -654,8 +636,6 @@ pub enum ErrorCode {
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ValidationError {
-    #[error("unsupported protocol version")]
-    UnsupportedProtocol,
     #[error("geometry is outside the supported range")]
     GeometryOutOfRange,
     #[error("DPI is outside the supported range")]
@@ -696,10 +676,6 @@ pub enum ValidationError {
     WaitOutOfRange,
     #[error("mouse/key down and up actions must form a valid, balanced batch")]
     InvalidInputSequence,
-}
-
-pub fn validate_protocol(protocol: u16) -> Result<(), ValidationError> {
-    if protocol == PROTOCOL_VERSION { Ok(()) } else { Err(ValidationError::UnsupportedProtocol) }
 }
 
 fn validate_request_id(request_id: &str) -> Result<(), ValidationError> {
@@ -831,36 +807,19 @@ mod tests {
 
     #[test]
     fn batch_defaults_are_explicit() {
-        let input = r#"{
-          "protocol":2,
-          "request_id":"req-1",
-          "actions":[{"type":"click","x":0,"y":0}]
-        }"#;
+        let input = r#"{"actions":[{"type":"click","x":0,"y":0}]}"#;
         let request: ActionBatchRequest = serde_json::from_str(input).unwrap();
+        assert_eq!(request.request_id, None);
         assert!(request.stop_on_error);
-        assert_eq!(request.observe, ObserveMode::Final);
+        assert_eq!(request.observe, ObserveMode::None);
         assert_eq!(request.actions.len(), 1);
         request.validate(geometry()).unwrap();
     }
 
     #[test]
-    fn batch_rejects_unsupported_protocol() {
-        let request = ActionBatchRequest {
-            protocol: 99,
-            request_id: "req-1".into(),
-            expected_input_generation: None,
-            actions: vec![Action::Wait { duration_ms: 0 }],
-            stop_on_error: true,
-            observe: ObserveMode::None,
-        };
-        assert_eq!(request.validate(geometry()), Err(ValidationError::UnsupportedProtocol));
-    }
-
-    #[test]
     fn batch_rejects_bad_coordinates_and_ids() {
         let request = ActionBatchRequest {
-            protocol: PROTOCOL_VERSION,
-            request_id: "spaces are not okay".into(),
+            request_id: Some("spaces are not okay".into()),
             expected_input_generation: None,
             actions: vec![Action::Click {
                 x: 1280,
@@ -874,7 +833,7 @@ mod tests {
         };
         assert_eq!(request.validate(geometry()), Err(ValidationError::InvalidRequestId));
 
-        let valid_id = ActionBatchRequest { request_id: "req-1".into(), ..request };
+        let valid_id = ActionBatchRequest { request_id: Some("req-1".into()), ..request };
         assert_eq!(
             valid_id.validate(geometry()),
             Err(ValidationError::CoordinateOutOfBounds { x: 1280, y: 0 })
@@ -899,7 +858,6 @@ mod tests {
     fn error_envelope_has_stable_shape() {
         let value =
             serde_json::to_value(ErrorEnvelope::new(ErrorCode::Unauthorized, "nope")).unwrap();
-        assert_eq!(value["protocol"], PROTOCOL_VERSION);
         assert_eq!(value["ok"], false);
         assert_eq!(value["error"]["code"], "unauthorized");
         assert!(value["error"].get("details").is_none());
@@ -908,8 +866,7 @@ mod tests {
     #[test]
     fn held_input_must_be_balanced_inside_one_batch() {
         let base = ActionBatchRequest {
-            protocol: PROTOCOL_VERSION,
-            request_id: "req-1".into(),
+            request_id: Some("req-1".into()),
             expected_input_generation: None,
             actions: vec![Action::MouseDown { button: MouseButton::Left }],
             stop_on_error: true,

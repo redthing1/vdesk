@@ -108,20 +108,23 @@ def is_active_app(app):
     return False
 
 
-def is_redundant_static(role, name, node_text, node_states, parent):
-    if role != "static" or parent is None:
+def is_redundant_static(role, name, description, node_text, node_states, parent):
+    if role != "static":
         return False
-    if SIGNIFICANT_STATES & set(node_states):
+    if description or (SIGNIFICANT_STATES & set(node_states)):
         return False
-    parent_label = parent["name"] or parent["text"]
     own_label = name or node_text
-    return bool(own_label) and own_label == parent_label
+    if not own_label:
+        return True
+    if parent is None:
+        return False
+    return own_label in (parent["name"], parent["text"])
 
 
 def should_keep(role, name, description, node_text, node_states, parent):
     if role == "application":
         return True
-    if is_redundant_static(role, name, node_text, node_states, parent):
+    if is_redundant_static(role, name, description, node_text, node_states, parent):
         return False
     if role not in PRUNABLE_ROLES:
         return True

@@ -299,7 +299,25 @@ pub struct WaitArgs {
     pub options: ActionOutputArgs,
 }
 
+const BATCH_AFTER_HELP: &str = "\
+Input is a JSON object:
+
+  {
+    \"actions\": [
+      {\"type\": \"click\", \"x\": 640, \"y\": 400},
+      {\"type\": \"type_text\", \"text\": \"hello\"},
+      {\"type\": \"wait\", \"duration_ms\": 300},
+      {\"type\": \"key_press\", \"keys\": [\"Enter\"]}
+    ]
+  }
+
+Action types: move, click, mouse_down, mouse_up, drag, scroll,
+type_text, key_press, key_down, key_up, hold, wait.
+Optional fields: request_id (for idempotent retries), expected_input_generation,
+stop_on_error (true), observe (\"none\"|\"final\"|\"each\"; --output implies \"final\").";
+
 #[derive(Debug, Args)]
+#[command(after_help = BATCH_AFTER_HELP)]
 pub struct BatchArgs {
     /// JSON batch file path, or '-' to read from stdin.
     pub input: PathBuf,
@@ -1071,10 +1089,10 @@ async fn type_text(name: &str, args: TypeArgs, json_output: bool) -> Result<()> 
 
 async fn batch(name: &str, args: BatchArgs, json_output: bool) -> Result<()> {
     let bytes = read_batch_bytes(&args.input)?;
-    let request: ActionBatchRequest =
+    let mut request: ActionBatchRequest =
         serde_json::from_slice(&bytes).context("parse action batch JSON")?;
     if args.output.is_some() && request.observe == ObserveMode::None {
-        bail!("--output requires batch observe mode 'final' or 'each'; got 'none'");
+        request.observe = ObserveMode::Final;
     }
     let client = load_client(name).await?;
     let result = client.action_batch(&request).await?;
@@ -1190,9 +1208,7 @@ async fn clipboard(name: &str, args: ClipboardArgs, json_output: bool) -> Result
             let text = read_bounded_text(args.text, args.stdin)?;
             let content = client.write_clipboard(text).await?;
             if json_output {
-                print_json(
-                    &json!({ "protocol": content.protocol, "written_bytes": content.text.len() }),
-                )
+                print_json(&json!({ "written_bytes": content.text.len() }))
             } else {
                 println!("wrote {} UTF-8 bytes to the desktop clipboard", content.text.len());
                 Ok(())
@@ -1677,12 +1693,6 @@ fn parse_size(value: &str) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
-#[allow(dead_code)]
-fn command_exists(command: &str) -> bool {
-    Command::new(command).arg("--version").output().is_ok()
-}
-
-#[allow(dead_code)]
 fn is_safe_relative(path: &Path) -> bool {
     !path.is_absolute()
         && path.components().all(|component| {
@@ -1843,7 +1853,6 @@ mod tests {
         assert!(args.active);
 
         let snapshot = AccessibilitySnapshot {
-            protocol: vdesk_protocol::PROTOCOL_VERSION,
             snapshot_id: "a11y-1".into(),
             truncated: false,
             nodes: vec![

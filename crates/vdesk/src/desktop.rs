@@ -12,7 +12,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 use vdesk_protocol::{
     AccessibilityNode, AccessibilityScope, AccessibilitySnapshot, Action, CaptureRequest, Geometry,
-    MouseButton, PROTOCOL_VERSION, Point, Rect, WindowSummary,
+    MouseButton, Point, Rect, WindowSummary,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
@@ -728,7 +728,6 @@ impl DesktopDriver for X11Driver {
         let snapshot: ScriptAccessibility =
             serde_json::from_slice(&output.stdout).context("parse AT-SPI snapshot")?;
         Ok(AccessibilitySnapshot {
-            protocol: PROTOCOL_VERSION,
             snapshot_id: format!("a11y-{}", Uuid::new_v4()),
             nodes: snapshot.nodes,
             truncated: snapshot.truncated,

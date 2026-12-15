@@ -4,10 +4,10 @@ The CLI is the normal interface. `--json` exposes stable responses for agents
 and scripts, while `vdesk capabilities` reports the operations and limits of the
 running service.
 
-Protocol v2 uses authenticated HTTP with JSON request and response bodies.
-Screenshots are separate lossless PNG resources. Unknown JSON fields, unsupported
-protocol versions, invalid coordinates, oversized payloads, and unbalanced held
-input are rejected before execution.
+Protocol v2 uses authenticated HTTP under `/v2/` with strict JSON request and
+response bodies. Screenshots are separate lossless PNG resources. Unknown JSON
+fields, invalid coordinates, oversized payloads, and unbalanced held input are
+rejected before execution.
 
 ## Observation loop
 
@@ -51,16 +51,14 @@ For a coherent sequence, pass a batch file or `-` for stdin:
 
 ```json
 {
-  "protocol": 2,
   "request_id": "save-document-1",
   "expected_input_generation": 12,
   "actions": [
     { "type": "click", "x": 640, "y": 400, "modifiers": ["CTRL"] },
     { "type": "scroll", "dx": 0, "dy": -5, "at": { "x": 640, "y": 400 } },
-    { "type": "type_text", "text": "hello", "delay_ms": 0 },
-    { "type": "key_press", "keys": ["CTRL", "S"], "repeat": 1 }
+    { "type": "type_text", "text": "hello" },
+    { "type": "key_press", "keys": ["CTRL", "S"] }
   ],
-  "stop_on_error": true,
   "observe": "final"
 }
 ```
@@ -70,12 +68,15 @@ vdesk --json batch actions.json --output after.png
 vdesk batch - --output after.png < actions.json
 ```
 
-Supported action families are `move`, `click` (optional `modifiers`),
-`mouse_down`, `mouse_up`, `drag` (optional `modifiers`), `scroll` (optional
-`at` point), `type_text`, `key_press`, `key_down`, `key_up`, `hold`, and
-`wait`. `observe` is `none`, `final`, or `each`. Common key aliases (`Enter`,
-`Esc`, `Backspace`, `PageUp`, `ArrowLeft`, `F1`–`F24`, `Ctrl`/`Alt`/`Shift`/
-`Super`) are normalized to canonical X11 keysyms; unknown keysyms fail loudly.
+Only `actions` is required; `request_id`, `expected_input_generation`,
+`stop_on_error` (default `true`), and `observe` (default `none`; `--output`
+captures `final` when `observe` is `none`) are optional. Supported action
+families are `move`, `click` (optional `modifiers`), `mouse_down`, `mouse_up`,
+`drag` (optional `modifiers`), `scroll` (optional `at` point), `type_text`,
+`key_press`, `key_down`, `key_up`, `hold`, and `wait`. `observe` is `none`,
+`final`, or `each`. Common key aliases (`Enter`, `Esc`, `Backspace`, `PageUp`,
+`ArrowLeft`, `F1`–`F24`, `Ctrl`/`Alt`/`Shift`/`Super`) are normalized to
+canonical X11 keysyms; unknown keysyms fail loudly.
 
 A batch is serialized with all other data-plane input. Its result distinguishes
 attempted delivery from task success, includes per-action errors, records input

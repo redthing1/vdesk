@@ -614,7 +614,6 @@ fn parse_size(value: &str) -> Result<(u32, u32)> {
     Ok((width, height))
 }
 
-#[allow(dead_code)]
 fn is_bounded_runtime_path(path: &Path) -> bool {
     path.starts_with("/run/vdesk") || path.starts_with("/tmp/vdesk")
 }

@@ -28,8 +28,8 @@ use vdesk_protocol::{
     ActionResult, ActionStatus, ApiError, BatchStatus, CapabilityReport, CaptureRequest,
     ClipboardContent, CoordinateSpace, DeliveryStatus, EffectStatus, ErrorCode, ErrorEnvelope,
     FileMetadata, FileScope, HealthResponse, ImageResource, LaunchRequest, LaunchResult,
-    Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest,
-    ProcessState, ProtocolLimits, WindowFocusRequest, WindowList,
+    Observation, ObserveMode, ProcessInfo, ProcessOutput, ProcessSpawnRequest, ProcessState,
+    ProtocolLimits, WindowFocusRequest, WindowList,
 };
 
 use crate::desktop::{DesktopDriver, DriverCapture};
@@ -200,7 +200,6 @@ impl ManagedProcess {
         }
         let output_truncated = self.output.lock().map(|value| value.truncated).unwrap_or(true);
         Ok(ProcessInfo {
-            protocol: PROTOCOL_VERSION,
             process_id,
             pid: self.child.id(),
             state: if self.finished { ProcessState::Exited } else { ProcessState::Running },
@@ -362,7 +361,6 @@ async fn health(
 ) -> Result<Json<HealthResponse>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
     Ok(Json(HealthResponse {
-        protocol: PROTOCOL_VERSION,
         ready: true,
         session_id: state.config.session_id.clone(),
         runtime_generation: state.config.runtime_generation,
@@ -375,7 +373,6 @@ async fn capabilities(
 ) -> Result<Json<CapabilityReport>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
     Ok(Json(CapabilityReport {
-        protocol: PROTOCOL_VERSION,
         geometry: state.driver.geometry(),
         hardware_acceleration: state.driver.hardware_acceleration(),
         actions: [
@@ -455,7 +452,7 @@ async fn windows(
         .await
         .map_err(|_| ApiFailure::internal("window worker failed"))?
         .map_err(|_| ApiFailure::internal("window inspection failed"))?;
-    Ok(Json(WindowList { protocol: PROTOCOL_VERSION, windows }))
+    Ok(Json(WindowList { windows }))
 }
 
 async fn focus_window(
@@ -464,7 +461,6 @@ async fn focus_window(
     ApiJson(request): ApiJson<WindowFocusRequest>,
 ) -> Result<Json<WindowList>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
-    validate_protocol_value(request.protocol)?;
     if request.window_id.len() > 32 || request.window_id.is_empty() {
         return Err(ApiFailure::invalid("invalid window ID"));
     }
@@ -496,7 +492,7 @@ async fn read_clipboard(
                 "clipboard does not contain bounded UTF-8 text",
             )
         })?;
-    Ok(Json(ClipboardContent { protocol: PROTOCOL_VERSION, text }))
+    Ok(Json(ClipboardContent { text }))
 }
 
 async fn write_clipboard(
@@ -505,7 +501,6 @@ async fn write_clipboard(
     ApiJson(request): ApiJson<ClipboardContent>,
 ) -> Result<Json<ClipboardContent>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
-    validate_protocol_value(request.protocol)?;
     if request.text.len() > MAX_REQUEST_BODY_BYTES {
         return Err(ApiFailure::invalid("clipboard text exceeds the size limit"));
     }
@@ -525,7 +520,6 @@ async fn launch(
     ApiJson(request): ApiJson<LaunchRequest>,
 ) -> Result<Json<LaunchResult>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
-    validate_protocol_value(request.protocol)?;
     validate_argv(&request.argv)?;
     let driver = Arc::clone(&state.driver);
     let argv = request.argv;
@@ -539,7 +533,7 @@ async fn launch(
                 "application could not be launched",
             )
         })?;
-    Ok(Json(LaunchResult { protocol: PROTOCOL_VERSION, pid }))
+    Ok(Json(LaunchResult { pid }))
 }
 
 async fn spawn_process(
@@ -548,7 +542,6 @@ async fn spawn_process(
     ApiJson(request): ApiJson<ProcessSpawnRequest>,
 ) -> Result<Json<ProcessInfo>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
-    validate_protocol_value(request.protocol)?;
     validate_argv(&request.argv)?;
     let (program, args) = request.argv.split_first().expect("validated non-empty argv");
     let cwd = configured_scope_root(&state.config, request.cwd.unwrap_or(FileScope::Workspace))?;
@@ -599,7 +592,6 @@ async fn spawn_process(
         ManagedProcess { child, output, started_at_ms, exit_code: None, finished: false },
     );
     Ok(Json(ProcessInfo {
-        protocol: PROTOCOL_VERSION,
         process_id,
         pid,
         state: ProcessState::Running,
@@ -639,7 +631,6 @@ async fn process_output(
     let output =
         process.output.lock().map_err(|_| ApiFailure::internal("process output lock failed"))?;
     Ok(Json(ProcessOutput {
-        protocol: PROTOCOL_VERSION,
         process_id,
         output: String::from_utf8_lossy(&output.bytes).into_owned(),
         truncated: output.truncated,
@@ -758,7 +749,6 @@ async fn write_file(
         return Err(ApiFailure::internal(format!("file publish failed: {error}")));
     }
     Ok(Json(FileMetadata {
-        protocol: PROTOCOL_VERSION,
         scope,
         path,
         byte_length: bytes.len() as u64,
@@ -846,18 +836,6 @@ fn configured_scope_root(config: &ServiceConfig, scope: FileScope) -> Result<&Fs
     })
 }
 
-fn validate_protocol_value(protocol: u16) -> Result<(), ApiFailure> {
-    if protocol == PROTOCOL_VERSION {
-        Ok(())
-    } else {
-        Err(ApiFailure::new(
-            StatusCode::BAD_REQUEST,
-            ErrorCode::UnsupportedProtocol,
-            "unsupported protocol version",
-        ))
-    }
-}
-
 fn validate_argv(argv: &[String]) -> Result<(), ApiFailure> {
     if argv.is_empty()
         || argv.len() > MAX_ARGV_ITEMS
@@ -908,34 +886,39 @@ async fn actions(
     request
         .validate(state.driver.geometry())
         .map_err(|error| ApiFailure::invalid(error.to_string()))?;
-    let request_hash: [u8; 32] = Sha256::digest(
-        serde_json::to_vec(&request).map_err(|_| ApiFailure::internal("serialize request"))?,
-    )
-    .into();
-
-    match state.results.lock().await.get(&request.request_id, &request_hash) {
-        CacheLookup::Hit(result) => return Ok(Json(*result)),
-        CacheLookup::Conflict => {
-            return Err(ApiFailure::new(
-                StatusCode::CONFLICT,
-                ErrorCode::Conflict,
-                "request_id was already used for a different action batch",
-            ));
+    let idempotency = if let Some(request_id) = request.request_id.as_deref() {
+        let request_hash: [u8; 32] = Sha256::digest(
+            serde_json::to_vec(&request).map_err(|_| ApiFailure::internal("serialize request"))?,
+        )
+        .into();
+        match state.results.lock().await.get(request_id, &request_hash) {
+            CacheLookup::Hit(result) => return Ok(Json(*result)),
+            CacheLookup::Conflict => {
+                return Err(ApiFailure::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "request_id was already used for a different action batch",
+                ));
+            }
+            CacheLookup::Miss => Some((request_id.to_owned(), request_hash)),
         }
-        CacheLookup::Miss => {}
-    }
+    } else {
+        None
+    };
 
     let _action_guard = state.action_lock.lock().await;
-    match state.results.lock().await.get(&request.request_id, &request_hash) {
-        CacheLookup::Hit(result) => return Ok(Json(*result)),
-        CacheLookup::Conflict => {
-            return Err(ApiFailure::new(
-                StatusCode::CONFLICT,
-                ErrorCode::Conflict,
-                "request_id was already used for a different action batch",
-            ));
+    if let Some((request_id, request_hash)) = idempotency.as_ref() {
+        match state.results.lock().await.get(request_id, request_hash) {
+            CacheLookup::Hit(result) => return Ok(Json(*result)),
+            CacheLookup::Conflict => {
+                return Err(ApiFailure::new(
+                    StatusCode::CONFLICT,
+                    ErrorCode::Conflict,
+                    "request_id was already used for a different action batch",
+                ));
+            }
+            CacheLookup::Miss => {}
         }
-        CacheLookup::Miss => {}
     }
 
     let input_generation_before = state.input_generation.load(Ordering::SeqCst);
@@ -1027,7 +1010,7 @@ async fn actions(
         let (observation, observation_error) = if request.observe == ObserveMode::Each {
             match capture_observation(
                 &state,
-                CaptureRequest { protocol: PROTOCOL_VERSION, region: None, include_cursor: false },
+                CaptureRequest { region: None, include_cursor: false },
             )
             .await
             {
@@ -1056,11 +1039,8 @@ async fn actions(
     }
 
     let (final_observation, final_observation_error) = if request.observe == ObserveMode::Final {
-        match capture_observation(
-            &state,
-            CaptureRequest { protocol: PROTOCOL_VERSION, region: None, include_cursor: false },
-        )
-        .await
+        match capture_observation(&state, CaptureRequest { region: None, include_cursor: false })
+            .await
         {
             Ok(observation) => (Some(observation), None),
             Err(error) => (None, Some(error.as_api_error())),
@@ -1079,8 +1059,7 @@ async fn actions(
         BatchStatus::Partial
     };
     let result = ActionBatchResult {
-        protocol: PROTOCOL_VERSION,
-        request_id: request.request_id.clone(),
+        request_id: request.request_id,
         status,
         requested: request.actions.len(),
         executed,
@@ -1094,11 +1073,13 @@ async fn actions(
         final_observation,
         final_observation_error,
     };
-    state.results.lock().await.insert(CachedResult {
-        request_id: request.request_id,
-        request_hash,
-        result: result.clone(),
-    });
+    if let Some((request_id, request_hash)) = idempotency {
+        state.results.lock().await.insert(CachedResult {
+            request_id,
+            request_hash,
+            result: result.clone(),
+        });
+    }
     Ok(Json(result))
 }
 
@@ -1151,7 +1132,6 @@ async fn store_capture(
         .await
         .insert(ImageEntry { metadata: metadata.clone(), bytes: capture.png.into() })?;
     Ok(Observation {
-        protocol: PROTOCOL_VERSION,
         session_id: state.config.session_id.clone(),
         runtime_generation: state.config.runtime_generation,
         observation_id,
@@ -1245,7 +1225,6 @@ mod tests {
             scope: AccessibilityScope,
         ) -> anyhow::Result<AccessibilitySnapshot> {
             Ok(AccessibilitySnapshot {
-                protocol: PROTOCOL_VERSION,
                 snapshot_id: match scope {
                     AccessibilityScope::All => "a11y-all".into(),
                     AccessibilityScope::Active => "a11y-active".into(),
@@ -1316,7 +1295,7 @@ mod tests {
                     .uri("/v2/processes")
                     .header(AUTHORIZATION, bearer())
                     .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"protocol":2,"argv":["/bin/true"],"cwd":null}"#))
+                    .body(Body::from(r#"{"argv":["/bin/true"],"cwd":null}"#))
                     .unwrap(),
             )
             .await
@@ -1337,7 +1316,7 @@ mod tests {
                     .uri("/v2/observations")
                     .header(AUTHORIZATION, bearer())
                     .header(CONTENT_TYPE, "application/json")
-                    .body(Body::from(r#"{"protocol":2,"surprise":true}"#))
+                    .body(Body::from(r#"{"surprise":true}"#))
                     .unwrap(),
             )
             .await
@@ -1387,12 +1366,8 @@ mod tests {
     #[tokio::test]
     async fn observation_metadata_and_bytes_are_correlated() {
         let app = router(test_config(), Arc::new(FakeDriver { executions: AtomicUsize::new(0) }));
-        let capture = serde_json::to_vec(&CaptureRequest {
-            protocol: PROTOCOL_VERSION,
-            region: None,
-            include_cursor: false,
-        })
-        .unwrap();
+        let capture =
+            serde_json::to_vec(&CaptureRequest { region: None, include_cursor: false }).unwrap();
         let response = app
             .clone()
             .oneshot(
@@ -1420,12 +1395,9 @@ mod tests {
         );
 
         let crop = vdesk_protocol::Rect { x: 10, y: 20, width: 100, height: 80 };
-        let crop_request = serde_json::to_vec(&CaptureRequest {
-            protocol: PROTOCOL_VERSION,
-            region: Some(crop),
-            include_cursor: false,
-        })
-        .unwrap();
+        let crop_request =
+            serde_json::to_vec(&CaptureRequest { region: Some(crop), include_cursor: false })
+                .unwrap();
         let crop_response = app
             .clone()
             .oneshot(
@@ -1465,8 +1437,7 @@ mod tests {
         let driver = Arc::new(FakeDriver { executions: AtomicUsize::new(0) });
         let app = router(test_config(), driver.clone());
         let request = ActionBatchRequest {
-            protocol: PROTOCOL_VERSION,
-            request_id: "req-1".into(),
+            request_id: Some("req-1".into()),
             expected_input_generation: Some(0),
             actions: vec![Action::Click {
                 x: 0,
@@ -1497,7 +1468,7 @@ mod tests {
         }
         assert_eq!(driver.executions.load(Ordering::SeqCst), 1);
 
-        let stale = ActionBatchRequest { request_id: "req-2".into(), ..request };
+        let stale = ActionBatchRequest { request_id: Some("req-2".into()), ..request };
         let response = app
             .oneshot(
                 Request::builder()

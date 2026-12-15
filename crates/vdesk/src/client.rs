@@ -5,14 +5,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use reqwest::{Method, StatusCode};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 use vdesk_protocol::{
     AccessibilityScope, AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult,
-    CapabilityReport, CaptureRequest, ClipboardContent, FileMetadata, FileScope, LaunchRequest,
-    LaunchResult, Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput,
+    CapabilityReport, CaptureRequest, ClipboardContent, FileMetadata, FileScope, HealthResponse,
+    LaunchRequest, LaunchResult, Observation, ObserveMode, ProcessInfo, ProcessOutput,
     ProcessSpawnRequest, WindowFocusRequest, WindowList,
 };
 
@@ -26,14 +26,6 @@ pub struct DesktopClient {
     endpoint: String,
     token: Secret,
     http: reqwest::Client,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-pub struct Health {
-    pub protocol: u16,
-    pub ready: bool,
-    pub session_id: String,
-    pub runtime_generation: u64,
 }
 
 impl DesktopClient {
@@ -58,7 +50,7 @@ impl DesktopClient {
         Ok(Self { endpoint, token, http })
     }
 
-    pub async fn health(&self) -> Result<Health> {
+    pub async fn health(&self) -> Result<HealthResponse> {
         self.json(Method::GET, "/v2/health", Option::<&()>::None).await
     }
 
@@ -79,12 +71,7 @@ impl DesktopClient {
     }
 
     pub async fn focus_window(&self, window_id: String) -> Result<WindowList> {
-        self.json(
-            Method::POST,
-            "/v2/windows/focus",
-            Some(&WindowFocusRequest { protocol: PROTOCOL_VERSION, window_id }),
-        )
-        .await
+        self.json(Method::POST, "/v2/windows/focus", Some(&WindowFocusRequest { window_id })).await
     }
 
     pub async fn read_clipboard(&self) -> Result<ClipboardContent> {
@@ -92,21 +79,11 @@ impl DesktopClient {
     }
 
     pub async fn write_clipboard(&self, text: String) -> Result<ClipboardContent> {
-        self.json(
-            Method::PUT,
-            "/v2/clipboard",
-            Some(&ClipboardContent { protocol: PROTOCOL_VERSION, text }),
-        )
-        .await
+        self.json(Method::PUT, "/v2/clipboard", Some(&ClipboardContent { text })).await
     }
 
     pub async fn launch(&self, argv: Vec<String>) -> Result<LaunchResult> {
-        self.json(
-            Method::POST,
-            "/v2/launch",
-            Some(&LaunchRequest { protocol: PROTOCOL_VERSION, argv }),
-        )
-        .await
+        self.json(Method::POST, "/v2/launch", Some(&LaunchRequest { argv })).await
     }
 
     pub async fn spawn_process(
@@ -114,12 +91,7 @@ impl DesktopClient {
         argv: Vec<String>,
         cwd: Option<FileScope>,
     ) -> Result<ProcessInfo> {
-        self.json(
-            Method::POST,
-            "/v2/processes",
-            Some(&ProcessSpawnRequest { protocol: PROTOCOL_VERSION, argv, cwd }),
-        )
-        .await
+        self.json(Method::POST, "/v2/processes", Some(&ProcessSpawnRequest { argv, cwd })).await
     }
 
     pub async fn process_status(&self, process_id: &str) -> Result<ProcessInfo> {
@@ -197,7 +169,7 @@ impl DesktopClient {
         self.json(
             Method::POST,
             "/v2/observations",
-            Some(&CaptureRequest { protocol: PROTOCOL_VERSION, region, include_cursor }),
+            Some(&CaptureRequest { region, include_cursor }),
         )
         .await
     }
@@ -209,8 +181,7 @@ impl DesktopClient {
         observe: ObserveMode,
     ) -> Result<ActionBatchResult> {
         let request = ActionBatchRequest {
-            protocol: PROTOCOL_VERSION,
-            request_id: format!("cli-{}", Uuid::new_v4()),
+            request_id: None,
             expected_input_generation,
             actions,
             stop_on_error: true,

@@ -20,10 +20,22 @@ region `(x,y)` origin back to get desktop click coordinates.
 Use `click`, `move`, `drag`, `scroll` (`dy > 0` down, optional `--at X,Y`),
 `type`, `key`, or `wait`. Pass `--output PATH` on an action or `vdesk batch -`
 to capture the post-action screenshot in the same call. Prefer short coherent
-batches (`vdesk batch - <<'JSON'`). When retrying a batch, reuse the same
-versioned JSON and `request_id`. Pass `--expected-input-generation` when
-avoiding races, and after a stale-input error or `interference_detected`,
-observe before acting again.
+batches (see `vdesk batch --help` for all action types):
+
+```sh
+vdesk batch - --output /tmp/vdesk.png <<'JSON'
+{"actions": [
+  {"type": "click", "x": 640, "y": 400},
+  {"type": "type_text", "text": "hello"},
+  {"type": "wait", "duration_ms": 300},
+  {"type": "key_press", "keys": ["Enter"]}
+]}
+JSON
+```
+
+When retrying a batch, include a stable `request_id` and reuse the exact JSON.
+Pass `--expected-input-generation` when avoiding races, and after a stale-input
+error or `interference_detected`, observe before acting again.
 
 Use structured context when helpful:
 

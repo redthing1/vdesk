@@ -43,7 +43,7 @@ test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$endpoint/v
 
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" capabilities \
     | jq -e --argjson accelerated "$hardware_acceleration" \
-        '.protocol == 2 and .hardware_acceleration == $accelerated and
+        '.hardware_acceleration == $accelerated and
          .geometry == {"width":1024,"height":768,"dpi":96,"scale":1}' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --session "$session" see --output "$temporary/before.png"
 VDESK_STATE_DIR="$state" "$binary" --session "$session" click 20 20 --output "$temporary/after.png"
@@ -70,8 +70,8 @@ if command -v bun >/dev/null 2>&1; then
     test "$human_generation" -gt "$idle_generation"
 
     jq -n --argjson generation "$human_generation" --arg request "e2e-interference-$$" \
-        '{protocol:2, request_id:$request, expected_input_generation:$generation,
-          actions:[{type:"wait",duration_ms:500},{type:"click",x:300,y:300}], observe:"none"}' \
+        '{request_id:$request, expected_input_generation:$generation,
+          actions:[{type:"wait",duration_ms:500},{type:"click",x:300,y:300}]}' \
         > "$temporary/interference.json"
     VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
         batch "$temporary/interference.json" > "$temporary/interference-result.json" &
@@ -96,7 +96,7 @@ VDESK_STATE_DIR="$state" "$binary" --session "$session" scroll 0 -2 --at 320,240
 test "$(VDESK_STATE_DIR="$state" "$binary" --session "$session" cursor)" = 320,240
 VDESK_STATE_DIR="$state" "$binary" --session "$session" key ESC
 jq -n --arg request "e2e-input-families-$$" \
-    '{protocol:2, request_id:$request,
+    '{request_id:$request,
       actions:[
         {type:"move",x:500,y:500,duration_ms:10},
         {type:"mouse_down",button:"middle"},
@@ -107,15 +107,14 @@ jq -n --arg request "e2e-input-families-$$" \
         {type:"key_up",key:"SHIFT"},
         {type:"hold",keys:["CTRL"],duration_ms:10},
         {type:"wait",duration_ms:10}
-      ], observe:"none"}' > "$temporary/input-families.json"
+      ]}' > "$temporary/input-families.json"
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
     batch "$temporary/input-families.json" \
     | jq -e '.executed == 9 and .failed == 0 and
         (.actions | all(.status == "completed")) and
         (.actions[0:8] | all(.delivery == "attempted")) and
         .actions[8].delivery == "not_attempted"' >/dev/null
-jq -n --arg request "e2e-stdin-batch-$$" \
-    '{protocol:2, request_id:$request, actions:[{type:"wait",duration_ms:10}], observe:"final"}' \
+printf '{"actions":[{"type":"wait","duration_ms":10}]}\n' \
     | VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
         batch - --output "$temporary/batch-after.png" \
     | jq -e '.status == "completed" and .final_observation.image.width == 1024' >/dev/null
