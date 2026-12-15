@@ -693,7 +693,8 @@ impl DesktopDriver for X11Driver {
         command
             .env("DISPLAY", &self.display)
             .env("NO_AT_BRIDGE", "0")
-            .env("ACCESSIBILITY_ENABLED", "1");
+            .env("ACCESSIBILITY_ENABLED", "1")
+            .env("GTK_A11Y", "atspi");
         if let Some(address) = &self.session_bus {
             command.env("DBUS_SESSION_BUS_ADDRESS", address);
         }

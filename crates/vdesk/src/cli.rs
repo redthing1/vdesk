@@ -1142,6 +1142,11 @@ async fn finish_batch_output(
             result.input_generation_after,
             interference_note
         );
+        for item in &result.actions {
+            if let Some(error) = &item.error {
+                println!("action {} ({}): {}", item.index, item.action, error.message);
+            }
+        }
         if let Some((path, observation, byte_len)) = saved {
             print_observation_written(path, observation, byte_len);
         }

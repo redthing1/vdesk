@@ -18,6 +18,7 @@ PRUNABLE_ROLES = frozenset(
     {
         "filler",
         "grouping",
+        "image",
         "layered pane",
         "notification",
         "panel",
@@ -29,6 +30,20 @@ PRUNABLE_ROLES = frozenset(
         "split pane",
         "unknown",
         "viewport",
+    }
+)
+
+EMPTY_CONTAINER_ROLES = frozenset(
+    {
+        "frame",
+        "header",
+        "landmark",
+        "list",
+        "list item",
+        "menu",
+        "table",
+        "table row",
+        "tool bar",
     }
 )
 
@@ -148,6 +163,45 @@ def select_apps(desktop, scope):
     return active + inactive
 
 
+def prune_empty_containers(app_nodes):
+    nodes = app_nodes
+    while True:
+        by_id = {node["id"]: node for node in nodes}
+        parents = {node["parent_id"] for node in nodes if node["parent_id"] is not None}
+        kept = []
+        for node in nodes:
+            is_leaf = node["id"] not in parents
+            has_label = bool(node["name"] or node["description"] or node["text"])
+            if is_leaf and not has_label:
+                if node["role"] == "document web" and node["bounds"] is None:
+                    parent = by_id.get(node["parent_id"])
+                    if (
+                        parent is not None
+                        and not parent["name"]
+                        and "active" not in parent["states"]
+                    ):
+                        continue
+                if node["role"] in EMPTY_CONTAINER_ROLES and not (
+                    SIGNIFICANT_STATES & set(node["states"])
+                ):
+                    continue
+            kept.append(node)
+        if len(kept) == len(nodes):
+            return kept
+        nodes = kept
+
+
+def renumber_nodes(nodes):
+    id_map = {}
+    for index, node in enumerate(nodes, start=1):
+        new_id = f"n{index}"
+        id_map[node["id"]] = new_id
+        node["id"] = new_id
+        if node["parent_id"] is not None:
+            node["parent_id"] = id_map.get(node["parent_id"])
+    return nodes
+
+
 def main():
     signal.alarm(5)
     scope = sys.argv[1] if len(sys.argv) > 1 else "all"
@@ -210,9 +264,11 @@ def main():
             pending.extend(
                 (child, next_parent_id, depth + 1, next_parent_record) for child in children
             )
+        app_nodes = prune_empty_containers(app_nodes)
         if len(app_nodes) > 1:
             nodes.extend(app_nodes)
 
+    renumber_nodes(nodes)
     print(json.dumps({"nodes": nodes, "truncated": truncated}, ensure_ascii=False))
 
 

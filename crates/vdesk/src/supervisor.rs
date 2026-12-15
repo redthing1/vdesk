@@ -269,6 +269,7 @@ async fn run_inner(config: &RuntimeConfig, children: &mut Vec<ManagedChild>) -> 
             ("DISPLAY", &config.display),
             ("NO_AT_BRIDGE", "0"),
             ("ACCESSIBILITY_ENABLED", "1"),
+            ("GTK_A11Y", "atspi"),
             ("DBUS_SESSION_BUS_ADDRESS", &config.dbus_address),
         ],
     )?;
@@ -346,6 +347,7 @@ async fn run_inner(config: &RuntimeConfig, children: &mut Vec<ManagedChild>) -> 
             ("DISPLAY".into(), config.display.clone()),
             ("NO_AT_BRIDGE".into(), "0".into()),
             ("ACCESSIBILITY_ENABLED".into(), "1".into()),
+            ("GTK_A11Y".into(), "atspi".into()),
             ("DBUS_SESSION_BUS_ADDRESS".into(), config.dbus_address.clone()),
         ],
     };

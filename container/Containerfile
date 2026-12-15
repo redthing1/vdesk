@@ -63,7 +63,8 @@ ENV HOME=/home/vdesk \
     XDG_RUNTIME_DIR=/run/vdesk/user \
     DBUS_SESSION_BUS_ADDRESS=unix:path=/run/vdesk/bus \
     NO_AT_BRIDGE=0 \
-    ACCESSIBILITY_ENABLED=1
+    ACCESSIBILITY_ENABLED=1 \
+    GTK_A11Y=atspi
 
 USER vdesk
 WORKDIR /workspace
