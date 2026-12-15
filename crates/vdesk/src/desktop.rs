@@ -11,8 +11,8 @@ use image::{ColorType, ImageEncoder, Rgb, RgbImage};
 use serde::Deserialize;
 use uuid::Uuid;
 use vdesk_protocol::{
-    AccessibilityNode, AccessibilitySnapshot, Action, CaptureRequest, Geometry, MouseButton,
-    PROTOCOL_VERSION, Point, Rect, WindowSummary,
+    AccessibilityNode, AccessibilityScope, AccessibilitySnapshot, Action, CaptureRequest, Geometry,
+    MouseButton, PROTOCOL_VERSION, Point, Rect, WindowSummary,
 };
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{
@@ -53,7 +53,7 @@ pub trait DesktopDriver: Send + Sync {
     fn launch(&self, _argv: &[String]) -> Result<u32> {
         bail!("application launch is unavailable")
     }
-    fn accessibility_snapshot(&self) -> Result<AccessibilitySnapshot> {
+    fn accessibility_snapshot(&self, _scope: AccessibilityScope) -> Result<AccessibilitySnapshot> {
         bail!("accessibility is unavailable")
     }
 }
@@ -682,7 +682,11 @@ impl DesktopDriver for X11Driver {
     fn launch(&self, argv: &[String]) -> Result<u32> {
         let (program, args) = argv.split_first().context("application argv is empty")?;
         let mut command = Command::new(program);
-        command.args(args).env("DISPLAY", &self.display);
+        command
+            .args(args)
+            .env("DISPLAY", &self.display)
+            .env("NO_AT_BRIDGE", "0")
+            .env("ACCESSIBILITY_ENABLED", "1");
         if let Some(address) = &self.session_bus {
             command.env("DBUS_SESSION_BUS_ADDRESS", address);
         }
@@ -702,9 +706,13 @@ impl DesktopDriver for X11Driver {
         Ok(pid)
     }
 
-    fn accessibility_snapshot(&self) -> Result<AccessibilitySnapshot> {
+    fn accessibility_snapshot(&self, scope: AccessibilityScope) -> Result<AccessibilitySnapshot> {
+        let scope_arg = match scope {
+            AccessibilityScope::All => "all",
+            AccessibilityScope::Active => "active",
+        };
         let mut command = Command::new("python3");
-        command.args(["-c", A11Y_SNAPSHOT]);
+        command.args(["-c", A11Y_SNAPSHOT, scope_arg]);
         command.env("DISPLAY", &self.display);
         if let Some(address) = &self.session_bus {
             command.env("DBUS_SESSION_BUS_ADDRESS", address);

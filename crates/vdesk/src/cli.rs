@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +12,10 @@ use serde::Serialize;
 use serde_json::json;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
-use vdesk_protocol::{Action, ActionBatchRequest, BatchStatus, Geometry, MouseButton, ObserveMode};
+use vdesk_protocol::{
+    AccessibilityNode, AccessibilityScope, AccessibilitySnapshot, Action, ActionBatchRequest,
+    BatchStatus, Geometry, MouseButton, ObserveMode,
+};
 
 use crate::client::{DesktopClient, write_atomic};
 use crate::engine::{ContainerInspection, Engine};
@@ -44,7 +48,7 @@ pub enum Commands {
     /// Report capabilities of a running session.
     Capabilities,
     /// Capture a bounded AT-SPI accessibility snapshot.
-    A11y,
+    A11y(A11yArgs),
     /// Build or inspect the desktop image.
     Image(ImageArgs),
     /// Create or reconnect to a desktop session.
@@ -101,6 +105,13 @@ pub enum Commands {
     RfbStdio,
     #[command(hide = true)]
     PipeInput(PipeInputArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct A11yArgs {
+    /// Inspect only the active application instead of all desktop applications.
+    #[arg(long)]
+    pub active: bool,
 }
 
 #[derive(Debug, Args)]
@@ -439,7 +450,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     match command {
         Commands::Doctor => doctor(json),
         Commands::Capabilities => capabilities(&session, json).await,
-        Commands::A11y => a11y(&session, json).await,
+        Commands::A11y(args) => a11y(&session, args, json).await,
         Commands::Image(args) => image(args).await,
         Commands::Open(args) => open(&session, args, json).await,
         Commands::Status => status(&session, json).await,
@@ -829,31 +840,105 @@ async fn capabilities(name: &str, json_output: bool) -> Result<()> {
     }
 }
 
-async fn a11y(name: &str, json_output: bool) -> Result<()> {
+async fn a11y(name: &str, args: A11yArgs, json_output: bool) -> Result<()> {
     let client = load_client(name).await?;
-    let snapshot = client.accessibility().await?;
+    let scope = if args.active { AccessibilityScope::Active } else { AccessibilityScope::All };
+    let snapshot = client.accessibility(scope).await?;
     if json_output {
         print_json(&snapshot)
     } else {
-        println!(
-            "{} accessibility nodes{} (snapshot {})",
-            snapshot.nodes.len(),
-            if snapshot.truncated { ", truncated" } else { "" },
-            snapshot.snapshot_id
-        );
-        for node in snapshot.nodes {
-            if !node.name.is_empty() || !node.text.is_empty() {
-                println!(
-                    "{}\t{}\t{}\t{}",
-                    node.id,
-                    node.role,
-                    node.name,
-                    node.text.replace('\n', " ")
-                );
-            }
-        }
+        print!("{}", format_a11y_snapshot(&snapshot));
         Ok(())
     }
+}
+
+fn format_a11y_snapshot(snapshot: &AccessibilitySnapshot) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "{} accessibility nodes{} (snapshot {})",
+        snapshot.nodes.len(),
+        if snapshot.truncated { ", truncated" } else { "" },
+        snapshot.snapshot_id
+    );
+    let mut depths: HashMap<&str, usize> = HashMap::with_capacity(snapshot.nodes.len());
+    let mut focused: Option<&AccessibilityNode> = None;
+
+    for node in &snapshot.nodes {
+        let depth = node
+            .parent_id
+            .as_deref()
+            .and_then(|parent| depths.get(parent))
+            .map_or(0, |parent_depth| parent_depth + 1);
+        depths.insert(&node.id, depth);
+        if focused.is_none() && node.states.iter().any(|state| state == "focused") {
+            focused = Some(node);
+        }
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+        let _ = writeln!(out, "{}", format_a11y_node(node));
+    }
+
+    if let Some(node) = focused {
+        let _ = writeln!(out, "focused: {}", format_a11y_node(node));
+    }
+    out
+}
+
+fn format_a11y_node(node: &AccessibilityNode) -> String {
+    let mut line = format!("[{}] {}", node.id, node.role);
+    if !node.name.is_empty() {
+        line.push(' ');
+        line.push_str(&quote_compact(&node.name, 120));
+    }
+    if !node.text.is_empty() && node.text != node.name {
+        line.push_str(" = ");
+        line.push_str(&quote_compact(&node.text, 120));
+    }
+    if let Some(bounds) = node.bounds {
+        let cx = bounds.x + (bounds.width as i32) / 2;
+        let cy = bounds.y + (bounds.height as i32) / 2;
+        line.push_str(&format!(" @({cx},{cy} {}x{})", bounds.width, bounds.height));
+    }
+    let notable: Vec<&str> = node
+        .states
+        .iter()
+        .map(String::as_str)
+        .filter(|state| {
+            matches!(
+                *state,
+                "active"
+                    | "checked"
+                    | "editable"
+                    | "expanded"
+                    | "focused"
+                    | "indeterminate"
+                    | "invalid entry"
+                    | "modal"
+                    | "pressed"
+                    | "read only"
+                    | "required"
+                    | "selected"
+            )
+        })
+        .collect();
+    if !notable.is_empty() {
+        line.push_str(" [");
+        line.push_str(&notable.join(", "));
+        line.push(']');
+    }
+    line
+}
+
+fn quote_compact(value: &str, max_chars: usize) -> String {
+    let cleaned = value.replace(['\r', '\n', '\t'], " ");
+    let mut chars = cleaned.chars();
+    let preview: String = chars.by_ref().take(max_chars).collect();
+    let text = if chars.next().is_some() { format!("{preview}…") } else { preview };
+    serde_json::to_string(&text).unwrap_or_else(|_| format!("\"{text}\""))
 }
 
 async fn see(name: &str, args: SeeArgs, json_output: bool) -> Result<()> {
@@ -1701,5 +1786,64 @@ mod tests {
         };
         assert_eq!(batch.input, Path::new("-"));
         assert_eq!(batch.output.as_deref(), Some(Path::new("/tmp/b.png")));
+    }
+
+    #[test]
+    fn a11y_formatting_renders_indented_tree_centers_and_focus() {
+        let cli = Cli::try_parse_from(["vdesk", "a11y", "--active"]).unwrap();
+        let Commands::A11y(args) = cli.command else {
+            panic!("wrong command");
+        };
+        assert!(args.active);
+
+        let snapshot = AccessibilitySnapshot {
+            protocol: vdesk_protocol::PROTOCOL_VERSION,
+            snapshot_id: "a11y-1".into(),
+            truncated: false,
+            nodes: vec![
+                AccessibilityNode {
+                    id: "n1".into(),
+                    parent_id: None,
+                    role: "application".into(),
+                    name: "Chromium".into(),
+                    description: String::new(),
+                    text: String::new(),
+                    bounds: None,
+                    states: Vec::new(),
+                    actions: Vec::new(),
+                },
+                AccessibilityNode {
+                    id: "n2".into(),
+                    parent_id: Some("n1".into()),
+                    role: "button".into(),
+                    name: "Click Me".into(),
+                    description: String::new(),
+                    text: "Click Me".into(),
+                    bounds: Some(vdesk_protocol::Rect { x: 34, y: 269, width: 68, height: 22 }),
+                    states: vec!["enabled".into(), "showing".into()],
+                    actions: vec!["click".into()],
+                },
+                AccessibilityNode {
+                    id: "n3".into(),
+                    parent_id: Some("n1".into()),
+                    role: "entry".into(),
+                    name: "Search".into(),
+                    description: String::new(),
+                    text: "hello".into(),
+                    bounds: Some(vdesk_protocol::Rect { x: 34, y: 290, width: 185, height: 22 }),
+                    states: vec!["editable".into(), "focused".into(), "showing".into()],
+                    actions: Vec::new(),
+                },
+            ],
+        };
+        let rendered = format_a11y_snapshot(&snapshot);
+        assert!(rendered.contains("[n1] application \"Chromium\"\n"));
+        assert!(rendered.contains("  [n2] button \"Click Me\" @(68,280 68x22)\n"));
+        assert!(rendered.contains(
+            "  [n3] entry \"Search\" = \"hello\" @(126,301 185x22) [editable, focused]\n"
+        ));
+        assert!(rendered.contains(
+            "focused: [n3] entry \"Search\" = \"hello\" @(126,301 185x22) [editable, focused]\n"
+        ));
     }
 }

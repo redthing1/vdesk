@@ -167,6 +167,8 @@ VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
     | jq -e '.windows | any(.title | contains("Mousepad"))' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" a11y \
     | jq -e '.nodes | length > 0' >/dev/null
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" a11y --active \
+    | jq -e '.nodes[0].role == "application" and (.nodes | any(.states? // [] | index("focused")))' >/dev/null
 browser_id=$(VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
     process start -- chromium --no-first-run about:blank | jq -r .process_id)
 sleep 2
@@ -174,6 +176,8 @@ VDESK_STATE_DIR="$state" "$binary" --json --session "$session" process status "$
     | jq -e '.state == "running"' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
     | jq -e '.windows | any(.title | contains("Chromium"))' >/dev/null
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" a11y --active \
+    | jq -e '.nodes | any(.role == "document web")' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --session "$session" process kill "$browser_id" >/dev/null
 
 printf 'checking scoped files and managed processes\n'

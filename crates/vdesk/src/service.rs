@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::{Body, to_bytes};
-use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Request, State};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, ETAG};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -24,12 +24,12 @@ use tokio::sync::Mutex;
 use tower_http::timeout::TimeoutLayer;
 use uuid::Uuid;
 use vdesk_protocol::{
-    AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult, ActionResult,
-    ActionStatus, ApiError, BatchStatus, CapabilityReport, CaptureRequest, ClipboardContent,
-    CoordinateSpace, DeliveryStatus, EffectStatus, ErrorCode, ErrorEnvelope, FileMetadata,
-    FileScope, HealthResponse, ImageResource, LaunchRequest, LaunchResult, Observation,
-    ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest, ProcessState,
-    ProtocolLimits, WindowFocusRequest, WindowList,
+    AccessibilityScope, AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult,
+    ActionResult, ActionStatus, ApiError, BatchStatus, CapabilityReport, CaptureRequest,
+    ClipboardContent, CoordinateSpace, DeliveryStatus, EffectStatus, ErrorCode, ErrorEnvelope,
+    FileMetadata, FileScope, HealthResponse, ImageResource, LaunchRequest, LaunchResult,
+    Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest,
+    ProcessState, ProtocolLimits, WindowFocusRequest, WindowList,
 };
 
 use crate::desktop::{DesktopDriver, DriverCapture};
@@ -406,15 +406,25 @@ async fn capabilities(
     }))
 }
 
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AccessibilityQuery {
+    #[serde(default)]
+    scope: AccessibilityScope,
+}
+
 async fn accessibility(
     State(state): State<Arc<ServiceState>>,
     headers: HeaderMap,
+    query: Result<Query<AccessibilityQuery>, QueryRejection>,
 ) -> Result<Json<AccessibilitySnapshot>, ApiFailure> {
     authorize(&headers, &state.config.data_token)?;
+    let Query(query) = query.map_err(|error| ApiFailure::invalid(error.body_text()))?;
     let driver = Arc::clone(&state.driver);
+    let scope = query.scope;
     let snapshot = tokio::time::timeout(
         Duration::from_secs(7),
-        tokio::task::spawn_blocking(move || driver.accessibility_snapshot()),
+        tokio::task::spawn_blocking(move || driver.accessibility_snapshot(scope)),
     )
     .await
     .map_err(|_| {
@@ -1224,6 +1234,21 @@ mod tests {
         fn release_held_input(&self) -> anyhow::Result<()> {
             Ok(())
         }
+
+        fn accessibility_snapshot(
+            &self,
+            scope: AccessibilityScope,
+        ) -> anyhow::Result<AccessibilitySnapshot> {
+            Ok(AccessibilitySnapshot {
+                protocol: PROTOCOL_VERSION,
+                snapshot_id: match scope {
+                    AccessibilityScope::All => "a11y-all".into(),
+                    AccessibilityScope::Active => "a11y-active".into(),
+                },
+                nodes: Vec::new(),
+                truncated: false,
+            })
+        }
     }
 
     fn test_config() -> ServiceConfig {
@@ -1308,6 +1333,42 @@ mod tests {
                     .header(AUTHORIZATION, bearer())
                     .header(CONTENT_TYPE, "application/json")
                     .body(Body::from(r#"{"protocol":2,"surprise":true}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let envelope: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+        assert_eq!(envelope.error.code, ErrorCode::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn accessibility_scope_query_is_validated() {
+        let app = router(test_config(), Arc::new(FakeDriver { executions: AtomicUsize::new(0) }));
+
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri("/v2/accessibility?scope=active")
+                    .header(AUTHORIZATION, bearer())
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let snapshot: AccessibilitySnapshot = serde_json::from_slice(&body).unwrap();
+        assert_eq!(snapshot.snapshot_id, "a11y-active");
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/v2/accessibility?scope=bogus")
+                    .header(AUTHORIZATION, bearer())
+                    .body(Body::empty())
                     .unwrap(),
             )
             .await

@@ -10,10 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 use vdesk_protocol::{
-    AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult, CapabilityReport,
-    CaptureRequest, ClipboardContent, FileMetadata, FileScope, LaunchRequest, LaunchResult,
-    Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput, ProcessSpawnRequest,
-    WindowFocusRequest, WindowList,
+    AccessibilityScope, AccessibilitySnapshot, Action, ActionBatchRequest, ActionBatchResult,
+    CapabilityReport, CaptureRequest, ClipboardContent, FileMetadata, FileScope, LaunchRequest,
+    LaunchResult, Observation, ObserveMode, PROTOCOL_VERSION, ProcessInfo, ProcessOutput,
+    ProcessSpawnRequest, WindowFocusRequest, WindowList,
 };
 
 use crate::state::{ClientDescriptor, Secret, SessionDescriptor};
@@ -66,8 +66,12 @@ impl DesktopClient {
         self.json(Method::GET, "/v2/capabilities", Option::<&()>::None).await
     }
 
-    pub async fn accessibility(&self) -> Result<AccessibilitySnapshot> {
-        self.json(Method::GET, "/v2/accessibility", Option::<&()>::None).await
+    pub async fn accessibility(&self, scope: AccessibilityScope) -> Result<AccessibilitySnapshot> {
+        let path = match scope {
+            AccessibilityScope::All => "/v2/accessibility",
+            AccessibilityScope::Active => "/v2/accessibility?scope=active",
+        };
+        self.json(Method::GET, path, Option::<&()>::None).await
     }
 
     pub async fn windows(&self) -> Result<WindowList> {

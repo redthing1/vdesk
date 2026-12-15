@@ -433,17 +433,32 @@ pub struct ProcessOutput {
     pub truncated: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessibilityScope {
+    #[default]
+    All,
+    Active,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessibilityNode {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     pub role: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Rect>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
 }
 
@@ -922,5 +937,24 @@ mod tests {
         )
         .unwrap();
         valid_drag.validate(geometry).unwrap();
+    }
+
+    #[test]
+    fn accessibility_node_omits_empty_fields_and_round_trips() {
+        let node = AccessibilityNode {
+            id: "n1".into(),
+            parent_id: None,
+            role: "button".into(),
+            name: "Save".into(),
+            description: String::new(),
+            text: String::new(),
+            bounds: None,
+            states: Vec::new(),
+            actions: Vec::new(),
+        };
+        let value = serde_json::to_value(&node).unwrap();
+        assert_eq!(value, serde_json::json!({ "id": "n1", "role": "button", "name": "Save" }));
+        let decoded: AccessibilityNode = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, node);
     }
 }
