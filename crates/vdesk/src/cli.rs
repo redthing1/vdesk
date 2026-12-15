@@ -182,6 +182,16 @@ pub struct SeeArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct ActionOutputArgs {
+    /// Capture a post-action screenshot and save it to PATH.
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
+    /// Refuse execution if the desktop input generation differs from N.
+    #[arg(long, value_name = "N")]
+    pub expected_input_generation: Option<u64>,
+}
+
+#[derive(Debug, Args)]
 pub struct ClickArgs {
     pub x: i32,
     pub y: i32,
@@ -192,6 +202,8 @@ pub struct ClickArgs {
     /// Modifier key to hold during the click (repeatable, e.g. --mod CTRL).
     #[arg(long = "mod", value_name = "KEY")]
     pub modifiers: Vec<String>,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -207,6 +219,8 @@ pub struct MoveArgs {
     pub y: i32,
     #[arg(long, default_value_t = 0)]
     pub duration_ms: u64,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -222,6 +236,8 @@ pub struct DragArgs {
     /// Modifier key to hold during the drag (repeatable, e.g. --mod ALT).
     #[arg(long = "mod", value_name = "KEY")]
     pub modifiers: Vec<String>,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -235,6 +251,8 @@ pub struct ScrollArgs {
     /// Move the pointer to framebuffer X,Y before scrolling.
     #[arg(long, value_name = "X,Y", value_parser = parse_point)]
     pub at: Option<vdesk_protocol::Point>,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -244,6 +262,8 @@ pub struct TypeArgs {
     pub stdin: bool,
     #[arg(long, default_value_t = 0)]
     pub delay_ms: u64,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
@@ -251,16 +271,24 @@ pub struct KeyArgs {
     pub chord: String,
     #[arg(long, default_value_t = 1)]
     pub repeat: u16,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
 pub struct WaitArgs {
     pub duration: String,
+    #[command(flatten)]
+    pub options: ActionOutputArgs,
 }
 
 #[derive(Debug, Args)]
 pub struct BatchArgs {
+    /// JSON batch file path, or '-' to read from stdin.
     pub input: PathBuf,
+    /// Save the batch's post-action screenshot to PATH.
+    #[arg(long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -428,6 +456,7 @@ pub async fn run(cli: Cli) -> Result<()> {
                     count: args.count,
                     modifiers: args.modifiers,
                 }],
+                args.options,
                 json,
             )
             .await
@@ -436,6 +465,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             action(
                 &session,
                 vec![Action::Move { x: args.x, y: args.y, duration_ms: args.duration_ms }],
+                args.options,
                 json,
             )
             .await
@@ -450,19 +480,26 @@ pub async fn run(cli: Cli) -> Result<()> {
                     duration_ms: args.duration_ms,
                     modifiers: args.modifiers,
                 }],
+                args.options,
                 json,
             )
             .await
         }
         Commands::Scroll(args) => {
-            action(&session, vec![Action::Scroll { dx: args.dx, dy: args.dy, at: args.at }], json)
-                .await
+            action(
+                &session,
+                vec![Action::Scroll { dx: args.dx, dy: args.dy, at: args.at }],
+                args.options,
+                json,
+            )
+            .await
         }
         Commands::Type(args) => type_text(&session, args, json).await,
         Commands::Key(args) => {
             action(
                 &session,
                 vec![Action::KeyPress { keys: parse_chord(&args.chord)?, repeat: args.repeat }],
+                args.options,
                 json,
             )
             .await
@@ -471,6 +508,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             action(
                 &session,
                 vec![Action::Wait { duration_ms: parse_duration_ms(&args.duration)? }],
+                args.options,
                 json,
             )
             .await
@@ -826,26 +864,34 @@ async fn see(name: &str, args: SeeArgs, json_output: bool) -> Result<()> {
     if json_output {
         print_json(&json!({ "observation": observation, "output": args.output }))
     } else {
-        println!(
-            "wrote {} ({}x{}, {} bytes, sha256 {})",
-            args.output.display(),
-            observation.image.width,
-            observation.image.height,
-            bytes.len(),
-            observation.image.sha256
-        );
-        if let Some(window) = &observation.active_window {
-            println!(
-                "active window: {}\t{}x{}+{}+{}\t{}",
-                window.id,
-                window.bounds.width,
-                window.bounds.height,
-                window.bounds.x,
-                window.bounds.y,
-                window.title
-            );
-        }
+        print_observation_written(&args.output, &observation, bytes.len());
         Ok(())
+    }
+}
+
+fn print_observation_written(
+    path: &Path,
+    observation: &vdesk_protocol::Observation,
+    byte_len: usize,
+) {
+    println!(
+        "wrote {} ({}x{}, {} bytes, sha256 {})",
+        path.display(),
+        observation.image.width,
+        observation.image.height,
+        byte_len,
+        observation.image.sha256
+    );
+    if let Some(window) = &observation.active_window {
+        println!(
+            "active window: {}\t{}x{}+{}+{}\t{}",
+            window.id,
+            window.bounds.width,
+            window.bounds.height,
+            window.bounds.x,
+            window.bounds.y,
+            window.title
+        );
     }
 }
 
@@ -869,21 +915,16 @@ async fn cursor(name: &str, json_output: bool) -> Result<()> {
     }
 }
 
-async fn action(name: &str, actions: Vec<Action>, json_output: bool) -> Result<()> {
+async fn action(
+    name: &str,
+    actions: Vec<Action>,
+    options: ActionOutputArgs,
+    json_output: bool,
+) -> Result<()> {
     let client = load_client(name).await?;
-    let result = client.actions(actions, None, ObserveMode::Final).await?;
-    if json_output {
-        print_json(&result)
-    } else {
-        println!(
-            "{}: {}/{} actions completed; input generation {}",
-            batch_status(result.status),
-            result.executed,
-            result.requested,
-            result.input_generation_after
-        );
-        Ok(())
-    }
+    let observe = if options.output.is_some() { ObserveMode::Final } else { ObserveMode::None };
+    let result = client.actions(actions, options.expected_input_generation, observe).await?;
+    finish_batch_output(&client, &result, options.output.as_deref(), json_output).await
 }
 
 async fn type_text(name: &str, args: TypeArgs, json_output: bool) -> Result<()> {
@@ -903,29 +944,88 @@ async fn type_text(name: &str, args: TypeArgs, json_output: bool) -> Result<()> 
         (None, false) => bail!("provide text or pass --stdin"),
         (Some(_), true) => unreachable!("clap enforces the conflict"),
     };
-    action(name, vec![Action::TypeText { text, delay_ms: args.delay_ms }], json_output).await
+    action(
+        name,
+        vec![Action::TypeText { text, delay_ms: args.delay_ms }],
+        args.options,
+        json_output,
+    )
+    .await
 }
 
 async fn batch(name: &str, args: BatchArgs, json_output: bool) -> Result<()> {
-    let metadata = fs::metadata(&args.input)
-        .with_context(|| format!("read batch metadata from {}", args.input.display()))?;
-    if !metadata.is_file() || metadata.len() > 1024 * 1024 {
-        bail!("batch input must be a regular file no larger than 1 MiB");
-    }
-    let bytes = fs::read(&args.input).context("read action batch")?;
+    let bytes = read_batch_bytes(&args.input)?;
     let request: ActionBatchRequest =
         serde_json::from_slice(&bytes).context("parse action batch JSON")?;
+    if args.output.is_some() && request.observe == ObserveMode::None {
+        bail!("--output requires batch observe mode 'final' or 'each'; got 'none'");
+    }
     let client = load_client(name).await?;
     let result = client.action_batch(&request).await?;
-    if json_output {
-        print_json(&result)
+    finish_batch_output(&client, &result, args.output.as_deref(), json_output).await
+}
+
+const MAX_BATCH_INPUT_BYTES: usize = 1024 * 1024;
+
+fn read_batch_bytes(input: &Path) -> Result<Vec<u8>> {
+    if input == Path::new("-") {
+        let mut bytes = Vec::new();
+        io::stdin()
+            .take((MAX_BATCH_INPUT_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .context("read action batch from stdin")?;
+        if bytes.len() > MAX_BATCH_INPUT_BYTES {
+            bail!("batch stdin input exceeds 1 MiB");
+        }
+        return Ok(bytes);
+    }
+    let metadata = fs::metadata(input)
+        .with_context(|| format!("read batch metadata from {}", input.display()))?;
+    if !metadata.is_file() || metadata.len() > MAX_BATCH_INPUT_BYTES as u64 {
+        bail!("batch input must be a regular file no larger than 1 MiB");
+    }
+    fs::read(input).context("read action batch")
+}
+
+async fn finish_batch_output(
+    client: &DesktopClient,
+    result: &vdesk_protocol::ActionBatchResult,
+    output: Option<&Path>,
+    json_output: bool,
+) -> Result<()> {
+    let saved = if let Some(path) = output {
+        let observation = result
+            .final_observation
+            .as_ref()
+            .or_else(|| result.actions.iter().rev().find_map(|item| item.observation.as_ref()))
+            .context("action batch completed without a post-action observation image")?;
+        let bytes = client.image(observation).await?;
+        write_atomic(path, &bytes)?;
+        Some((path, observation, bytes.len()))
     } else {
+        None
+    };
+
+    if json_output {
+        print_json(result)
+    } else {
+        let succeeded = result.executed.saturating_sub(result.failed);
+        let failure_note =
+            if result.failed > 0 { format!(" ({} failed)", result.failed) } else { String::new() };
+        let interference_note =
+            if result.interference_detected { "; interference detected" } else { "" };
         println!(
-            "{}: {}/{} actions completed",
+            "{}: {}/{} actions{}; input generation {}{}",
             batch_status(result.status),
-            result.executed,
-            result.requested
+            succeeded,
+            result.requested,
+            failure_note,
+            result.input_generation_after,
+            interference_note
         );
+        if let Some((path, observation, byte_len)) = saved {
+            print_observation_written(path, observation, byte_len);
+        }
         Ok(())
     }
 }
@@ -1574,5 +1674,32 @@ mod tests {
             panic!("wrong command");
         };
         assert_eq!(drag.modifiers, ["ALT"]);
+    }
+
+    #[test]
+    fn action_and_batch_accept_output_and_generation_flags() {
+        let cli = Cli::try_parse_from([
+            "vdesk",
+            "click",
+            "10",
+            "20",
+            "--output",
+            "/tmp/after.png",
+            "--expected-input-generation",
+            "7",
+        ])
+        .unwrap();
+        let Commands::Click(click) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(click.options.output.as_deref(), Some(Path::new("/tmp/after.png")));
+        assert_eq!(click.options.expected_input_generation, Some(7));
+
+        let cli = Cli::try_parse_from(["vdesk", "batch", "-", "--output", "/tmp/b.png"]).unwrap();
+        let Commands::Batch(batch) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(batch.input, Path::new("-"));
+        assert_eq!(batch.output.as_deref(), Some(Path::new("/tmp/b.png")));
     }
 }

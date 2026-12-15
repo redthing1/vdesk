@@ -46,10 +46,13 @@ VDESK_STATE_DIR="$state" "$binary" --json --session "$session" capabilities \
         '.protocol == 2 and .hardware_acceleration == $accelerated and
          .geometry == {"width":1024,"height":768,"dpi":96,"scale":1}' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --session "$session" see --output "$temporary/before.png"
-VDESK_STATE_DIR="$state" "$binary" --session "$session" click 20 20
-VDESK_STATE_DIR="$state" "$binary" --session "$session" see --output "$temporary/after.png"
+VDESK_STATE_DIR="$state" "$binary" --session "$session" click 20 20 --output "$temporary/after.png"
 test "$(sha256sum "$temporary/before.png" | cut -d ' ' -f 1)" != \
      "$(sha256sum "$temporary/after.png" | cut -d ' ' -f 1)"
+if VDESK_STATE_DIR="$state" "$binary" --session "$session" click 20 20 --expected-input-generation 0 >/dev/null 2>&1; then
+    echo 'stale expected-input-generation unexpectedly succeeded' >&2
+    exit 1
+fi
 
 printf 'checking viewer and human input\n'
 idle_generation=$(VDESK_STATE_DIR="$state" "$binary" --json --session "$session" cursor | jq .input_generation)
@@ -111,6 +114,12 @@ VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
         (.actions | all(.status == "completed")) and
         (.actions[0:8] | all(.delivery == "attempted")) and
         .actions[8].delivery == "not_attempted"' >/dev/null
+jq -n --arg request "e2e-stdin-batch-$$" \
+    '{protocol:2, request_id:$request, actions:[{type:"wait",duration_ms:10}], observe:"final"}' \
+    | VDESK_STATE_DIR="$state" "$binary" --json --session "$session" \
+        batch - --output "$temporary/batch-after.png" \
+    | jq -e '.status == "completed" and .final_observation.image.width == 1024' >/dev/null
+test -s "$temporary/batch-after.png"
 VDESK_STATE_DIR="$state" "$binary" --session "$session" launch mousepad
 mousepad_id=
 attempt=0
