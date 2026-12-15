@@ -641,15 +641,28 @@ impl DesktopDriver for X11Driver {
             .stderr(Stdio::null())
             .spawn()
             .context("start clipboard reader")?;
-        let mut bytes = Vec::new();
-        child
-            .stdout
-            .take()
-            .context("capture clipboard output")?
-            .take((max_bytes + 1) as u64)
-            .read_to_end(&mut bytes)
+        let stdout = child.stdout.take().context("capture clipboard output")?;
+        let reader = thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut bytes = Vec::new();
+            stdout.take((max_bytes + 1) as u64).read_to_end(&mut bytes)?;
+            Ok(bytes)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let status = loop {
+            if let Some(status) = child.try_wait().context("poll clipboard reader")? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("clipboard read exceeded the 5 second deadline");
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let bytes = reader
+            .join()
+            .map_err(|_| anyhow::anyhow!("clipboard reader thread panicked"))?
             .context("read clipboard")?;
-        let status = child.wait().context("wait for clipboard reader")?;
         if !status.success() {
             bail!("clipboard does not currently contain text");
         }
@@ -719,19 +732,27 @@ impl DesktopDriver for X11Driver {
             AccessibilityScope::All => "all",
             AccessibilityScope::Active => "active",
         };
+        let width = self.geometry.width.to_string();
+        let height = self.geometry.height.to_string();
         let mut command = Command::new("python3");
-        command.args(["-c", A11Y_SNAPSHOT, scope_arg]);
+        command.args(["-c", A11Y_SNAPSHOT, scope_arg, &width, &height]);
         command.env("DISPLAY", &self.display);
         if let Some(address) = &self.session_bus {
             command.env("DBUS_SESSION_BUS_ADDRESS", address);
         }
         let output = command
             .stdin(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .output()
             .context("start AT-SPI snapshot helper")?;
-        if !output.status.success() || output.stdout.len() > 4 * 1024 * 1024 {
-            bail!("AT-SPI snapshot helper failed");
+        if !output.status.success() {
+            match stderr_summary(&output.stderr) {
+                Some(detail) => bail!("AT-SPI snapshot helper failed: {detail}"),
+                None => bail!("AT-SPI snapshot helper failed"),
+            }
+        }
+        if output.stdout.len() > 4 * 1024 * 1024 {
+            bail!("AT-SPI snapshot exceeded size limit");
         }
         let snapshot: ScriptAccessibility =
             serde_json::from_slice(&output.stdout).context("parse AT-SPI snapshot")?;
@@ -758,15 +779,35 @@ where
     if chromium_needs_no_sandbox() && !extra.iter().any(|arg| arg == "--no-sandbox") {
         command.arg("--no-sandbox");
     }
-    command
-        .args([
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--password-store=basic",
-            "--force-renderer-accessibility",
-        ])
-        .args(extra);
+    command.args([
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--password-store=basic",
+        "--force-renderer-accessibility",
+    ]);
+    if !chromium_args_specify_window_mode(&extra) {
+        command.arg("--start-maximized");
+    }
+    command.args(extra);
     Ok(command)
+}
+
+fn chromium_args_specify_window_mode(extra: &[OsString]) -> bool {
+    extra.iter().any(|arg| {
+        let text = arg.to_string_lossy();
+        matches!(
+            text.as_ref(),
+            "--start-maximized" | "--start-fullscreen" | "--kiosk" | "--window-size" | "--app"
+        ) || text.starts_with("--window-size=")
+            || text.starts_with("--app=")
+    })
+}
+
+fn stderr_summary(stderr: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().rev().map(str::trim).find(|line| !line.is_empty())?;
+    let summary: String = line.chars().take(240).collect();
+    Some(summary)
 }
 
 fn chromium_needs_no_sandbox() -> bool {
@@ -1093,5 +1134,27 @@ mod tests {
         assert!(cap_bnd_is_empty("CapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n"));
         assert!(!cap_bnd_is_empty("CapEff:\t0000000000000000\nCapBnd:\t00000000800405fb\n"));
         assert!(!cap_bnd_is_empty("Name:\tvdesk\n"));
+    }
+
+    #[test]
+    fn chromium_window_mode_detection_respects_explicit_geometry() {
+        let args = |values: &[&str]| values.iter().map(OsString::from).collect::<Vec<_>>();
+        assert!(!chromium_args_specify_window_mode(&args(&["https://example.com"])));
+        assert!(chromium_args_specify_window_mode(&args(&["--window-size=800,600"])));
+        assert!(chromium_args_specify_window_mode(&args(&["--start-maximized"])));
+        assert!(chromium_args_specify_window_mode(&args(&["--kiosk"])));
+        assert!(chromium_args_specify_window_mode(&args(&["--app=https://example.com"])));
+    }
+
+    #[test]
+    fn stderr_summary_picks_last_non_empty_line() {
+        assert_eq!(
+            stderr_summary(
+                b"Traceback:\n  File ...\nModuleNotFoundError: No module named 'pyatspi'\n\n"
+            )
+            .as_deref(),
+            Some("ModuleNotFoundError: No module named 'pyatspi'")
+        );
+        assert_eq!(stderr_summary(b"   \n\t\n"), None);
     }
 }

@@ -441,6 +441,9 @@ pub struct ServeArgs {
     /// Service listen address. Defaults to loopback/ephemeral locally.
     #[arg(long)]
     pub bind: Option<String>,
+    /// Desktop framebuffer size as WIDTHxHEIGHT.
+    #[arg(long, env = "VDESK_SIZE", default_value = "1280x800", value_parser = parse_size)]
+    pub size: (u32, u32),
     /// Safe workspace root for optional file and process operations.
     #[arg(long, requires = "local")]
     pub workspace_root: Option<PathBuf>,
@@ -921,6 +924,13 @@ fn format_a11y_node(node: &AccessibilityNode) -> String {
     if !node.text.is_empty() && node.text != node.name {
         line.push_str(" = ");
         line.push_str(&quote_compact(&node.text, 120));
+    }
+    if !node.description.is_empty()
+        && !node.description.eq_ignore_ascii_case(&node.name)
+        && !node.description.eq_ignore_ascii_case(&node.text)
+    {
+        line.push_str(" desc=");
+        line.push_str(&quote_compact(&node.description, 120));
     }
     if let Some(bounds) = node.bounds {
         let cx = bounds.x + (bounds.width as i32) / 2;
@@ -1563,7 +1573,21 @@ fn repository_root() -> Result<PathBuf> {
 }
 
 fn parse_chord(chord: &str) -> Result<Vec<String>> {
-    let keys: Vec<String> = chord.split('+').map(str::trim).map(str::to_owned).collect();
+    let trimmed = chord.trim();
+    if trimmed.is_empty() {
+        bail!("key chord contains an empty key");
+    }
+    if trimmed == "+" {
+        return Ok(vec!["plus".into()]);
+    }
+    let (prefix, trailing_plus) = match trimmed.strip_suffix("++") {
+        Some(prefix) => (prefix, true),
+        None => (trimmed, false),
+    };
+    let mut keys: Vec<String> = prefix.split('+').map(str::trim).map(str::to_owned).collect();
+    if trailing_plus {
+        keys.push("plus".into());
+    }
     if keys.iter().any(String::is_empty) {
         bail!("key chord contains an empty key");
     }
@@ -1632,19 +1656,8 @@ fn print_command_status(name: &str, status: &CommandStatus) {
 }
 
 fn command_status(command: &str) -> CommandStatus {
-    let path = find_in_path(command).map(|path| path.display().to_string());
+    let path = crate::find_in_path(command).map(|path| path.display().to_string());
     CommandStatus { found: path.is_some(), path }
-}
-
-fn find_in_path(command: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    let search = std::env::var_os("PATH")?;
-    std::env::split_paths(&search).map(|directory| directory.join(command)).find(|candidate| {
-        candidate
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    })
 }
 
 fn parse_region(value: &str) -> Result<vdesk_protocol::Rect, String> {
@@ -1685,9 +1698,7 @@ fn parse_size(value: &str) -> Result<(u32, u32), String> {
 
 fn is_safe_relative(path: &Path) -> bool {
     !path.is_absolute()
-        && path.components().all(|component| {
-            matches!(component, std::path::Component::Normal(_) | std::path::Component::CurDir)
-        })
+        && path.components().all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 #[cfg(test)]
@@ -1706,10 +1717,17 @@ mod tests {
     }
 
     #[test]
-    fn open_size_is_strict() {
+    fn open_and_serve_size_are_strict() {
         assert!(Cli::try_parse_from(["vdesk", "open", "--size", "1280x800"]).is_ok());
         assert!(Cli::try_parse_from(["vdesk", "open", "--size", "1280X800"]).is_err());
         assert!(Cli::try_parse_from(["vdesk", "open", "--size", "0x800"]).is_err());
+
+        let cli = Cli::try_parse_from(["vdesk", "serve", "--local", "--size", "1440x900"]).unwrap();
+        let Commands::Serve(serve) = cli.command else {
+            panic!("wrong command");
+        };
+        assert_eq!(serve.size, (1440, 900));
+        assert!(Cli::try_parse_from(["vdesk", "serve", "--size", "8193x800"]).is_err());
     }
 
     #[test]
@@ -1774,8 +1792,21 @@ mod tests {
     #[test]
     fn relative_scope_rejects_parent_and_absolute_paths() {
         assert!(is_safe_relative(Path::new("downloads/file.txt")));
+        assert!(!is_safe_relative(Path::new("./file.txt")));
         assert!(!is_safe_relative(Path::new("../secret")));
         assert!(!is_safe_relative(Path::new("/etc/passwd")));
+    }
+
+    #[test]
+    fn key_chord_parser_handles_plus_key_and_rejects_empty_segments() {
+        assert_eq!(parse_chord("Ctrl+S").unwrap(), ["Ctrl", "S"]);
+        assert_eq!(parse_chord("+").unwrap(), ["plus"]);
+        assert_eq!(parse_chord("Ctrl++").unwrap(), ["Ctrl", "plus"]);
+        assert_eq!(parse_chord("Ctrl+Shift++").unwrap(), ["Ctrl", "Shift", "plus"]);
+        assert!(parse_chord("").is_err());
+        assert!(parse_chord("Ctrl+").is_err());
+        assert!(parse_chord("+A").is_err());
+        assert!(parse_chord("Ctrl+++A").is_err());
     }
 
     #[test]
@@ -1862,7 +1893,7 @@ mod tests {
                     parent_id: Some("n1".into()),
                     role: "button".into(),
                     name: "Click Me".into(),
-                    description: String::new(),
+                    description: "Submits the form".into(),
                     text: "Click Me".into(),
                     bounds: Some(vdesk_protocol::Rect { x: 34, y: 269, width: 68, height: 22 }),
                     states: vec!["enabled".into(), "showing".into()],
@@ -1883,7 +1914,10 @@ mod tests {
         };
         let rendered = format_a11y_snapshot(&snapshot);
         assert!(rendered.contains("[n1] application \"Chromium\"\n"));
-        assert!(rendered.contains("  [n2] button \"Click Me\" @(68,280 68x22)\n"));
+        assert!(
+            rendered
+                .contains("  [n2] button \"Click Me\" desc=\"Submits the form\" @(68,280 68x22)\n")
+        );
         assert!(rendered.contains(
             "  [n3] entry \"Search\" = \"hello\" @(126,301 185x22) [editable, focused]\n"
         ));

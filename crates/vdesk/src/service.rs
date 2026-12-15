@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path as FsPath, PathBuf};
@@ -432,11 +432,11 @@ async fn accessibility(
         )
     })?
     .map_err(|_| ApiFailure::internal("accessibility worker failed"))?
-    .map_err(|_| {
+    .map_err(|error| {
         ApiFailure::new(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::CapabilityUnavailable,
-            "accessibility snapshot is temporarily unavailable",
+            concise_error(&error),
         )
     })?;
     Ok(Json(snapshot))
@@ -451,7 +451,7 @@ async fn windows(
     let windows = tokio::task::spawn_blocking(move || driver.windows())
         .await
         .map_err(|_| ApiFailure::internal("window worker failed"))?
-        .map_err(|_| ApiFailure::internal("window inspection failed"))?;
+        .map_err(|error| ApiFailure::internal(concise_error(&error)))?;
     Ok(Json(WindowList { windows }))
 }
 
@@ -470,7 +470,7 @@ async fn focus_window(
     tokio::task::spawn_blocking(move || driver.focus_window(&window_id))
         .await
         .map_err(|_| ApiFailure::internal("window focus worker failed"))?
-        .map_err(|_| ApiFailure::invalid("window could not be focused"))?;
+        .map_err(|error| ApiFailure::invalid(concise_error(&error)))?;
     state.input_generation.fetch_add(1, Ordering::SeqCst);
     drop(guard);
     windows(State(state), headers).await
@@ -485,11 +485,11 @@ async fn read_clipboard(
     let text = tokio::task::spawn_blocking(move || driver.read_clipboard(MAX_REQUEST_BODY_BYTES))
         .await
         .map_err(|_| ApiFailure::internal("clipboard worker failed"))?
-        .map_err(|_| {
+        .map_err(|error| {
             ApiFailure::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ErrorCode::CapabilityUnavailable,
-                "clipboard does not contain bounded UTF-8 text",
+                concise_error(&error),
             )
         })?;
     Ok(Json(ClipboardContent { text }))
@@ -510,7 +510,7 @@ async fn write_clipboard(
     tokio::task::spawn_blocking(move || driver.write_clipboard(&text))
         .await
         .map_err(|_| ApiFailure::internal("clipboard worker failed"))?
-        .map_err(|_| ApiFailure::internal("clipboard write failed"))?;
+        .map_err(|error| ApiFailure::internal(concise_error(&error)))?;
     Ok(Json(request))
 }
 
@@ -526,11 +526,11 @@ async fn launch(
     let pid = tokio::task::spawn_blocking(move || driver.launch(&argv))
         .await
         .map_err(|_| ApiFailure::internal("launch worker failed"))?
-        .map_err(|_| {
+        .map_err(|error| {
             ApiFailure::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ErrorCode::CapabilityUnavailable,
-                "application could not be launched",
+                concise_error(&error),
             )
         })?;
     Ok(Json(LaunchResult { pid }))
@@ -742,11 +742,18 @@ async fn write_file(
     let bytes = to_bytes(body, MAX_FILE_BYTES)
         .await
         .map_err(|_| ApiFailure::invalid("file exceeds the upload limit"))?;
-    let temporary = target.with_extension(format!("vdesk-{}.tmp", Uuid::new_v4()));
-    fs::write(&temporary, &bytes).map_err(|_| ApiFailure::internal("file write failed"))?;
-    if let Err(error) = fs::rename(&temporary, &target) {
+    let parent = target.parent().ok_or_else(|| ApiFailure::invalid("file has no parent"))?;
+    let file_name = target.file_name().ok_or_else(|| ApiFailure::invalid("file path is empty"))?;
+    let temporary = parent.join(format!(".{}.{}.tmp", file_name.to_string_lossy(), Uuid::new_v4()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        fs::rename(&temporary, &target)
+    })();
+    if let Err(error) = write_result {
         let _ = fs::remove_file(&temporary);
-        return Err(ApiFailure::internal(format!("file publish failed: {error}")));
+        return Err(ApiFailure::internal(format!("file write failed: {error}")));
     }
     Ok(Json(FileMetadata {
         scope,
@@ -970,10 +977,10 @@ async fn actions(
         .await;
         let execution_error = match execution {
             Ok(Ok(Ok(()))) => None,
-            Ok(Ok(Err(_))) => Some(ApiFailure::new(
+            Ok(Ok(Err(error))) => Some(ApiFailure::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
                 ErrorCode::Internal,
-                format!("{} action could not be delivered", action.name()),
+                concise_error(&error),
             )),
             Ok(Err(_)) => Some(ApiFailure::internal("desktop action worker failed")),
             Err(_) => Some(ApiFailure::new(
@@ -1102,7 +1109,7 @@ async fn capture_observation(
         )
     })?
     .map_err(|_| ApiFailure::internal("desktop capture worker failed"))?
-    .map_err(|_| ApiFailure::internal("desktop capture failed"))?;
+    .map_err(|error| ApiFailure::internal(concise_error(&error)))?;
     store_capture(state, capture, region).await
 }
 
@@ -1158,6 +1165,12 @@ fn authorize(headers: &HeaderMap, expected: &Secret) -> Result<(), ApiFailure> {
     } else {
         Err(ApiFailure::unauthorized())
     }
+}
+
+fn concise_error(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let line = text.lines().next().unwrap_or("operation failed").trim();
+    if line.is_empty() { "operation failed".into() } else { line.chars().take(240).collect() }
 }
 
 fn action_injects_input(action: &Action) -> bool {
@@ -1482,5 +1495,27 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn driver_errors_surface_concisely() {
+        let app = router(test_config(), Arc::new(FakeDriver { executions: AtomicUsize::new(0) }));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v2/launch")
+                    .header(AUTHORIZATION, bearer())
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"argv":["chromium"]}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let envelope: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+        assert_eq!(envelope.error.code, ErrorCode::CapabilityUnavailable);
+        assert_eq!(envelope.error.message, "application launch is unavailable");
     }
 }

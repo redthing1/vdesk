@@ -88,8 +88,7 @@ impl RuntimeConfig {
             Secret::parse(required_env("VDESK_VIEWER_TOKEN")?)?
         };
         let display = env::var("VDESK_DISPLAY").unwrap_or_else(|_| ":99".into());
-        let (width, height) =
-            parse_size(&env::var("VDESK_SIZE").unwrap_or_else(|_| "1280x800".into()))?;
+        let (width, height) = args.size;
         let dpi = env::var("VDESK_DPI")
             .unwrap_or_else(|_| "96".into())
             .parse()
@@ -403,7 +402,9 @@ where
 }
 
 fn spawn_display(config: &RuntimeConfig) -> Result<ManagedChild> {
-    if let Some(program) = ["Xvnc", "Xtigervnc"].into_iter().find(|name| command_exists(name)) {
+    if let Some(program) =
+        ["Xvnc", "Xtigervnc"].into_iter().find(|name| crate::find_in_path(name).is_some())
+    {
         remove_stale_socket(&config.xvnc_rfb_socket, "Xvnc RFB")?;
         return spawn(
             program,
@@ -452,19 +453,6 @@ fn spawn_display(config: &RuntimeConfig) -> Result<ManagedChild> {
         ],
         &[],
     )
-}
-
-fn command_exists(command: &str) -> bool {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    env::var_os("PATH").is_some_and(|path| {
-        env::split_paths(&path).any(|directory| {
-            let Ok(metadata) = directory.join(command).metadata() else {
-                return false;
-            };
-            metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-        })
-    })
 }
 
 async fn wait_for_display(config: &RuntimeConfig, children: &mut [ManagedChild]) -> Result<()> {
@@ -604,18 +592,6 @@ fn validate_scope_root(path: PathBuf, name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn parse_size(value: &str) -> Result<(u32, u32)> {
-    let Some((width, height)) = value.split_once('x') else {
-        bail!("VDESK_SIZE must be WIDTHxHEIGHT");
-    };
-    let width: u32 = width.parse().context("parse desktop width")?;
-    let height: u32 = height.parse().context("parse desktop height")?;
-    if !(320..=8192).contains(&width) || !(240..=8192).contains(&height) {
-        bail!("VDESK_SIZE must be between 320x240 and 8192x8192");
-    }
-    Ok((width, height))
-}
-
 fn is_bounded_runtime_path(path: &Path) -> bool {
     path.starts_with("/run/vdesk") || path.starts_with("/tmp/vdesk")
 }
@@ -625,13 +601,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-
-    #[test]
-    fn runtime_size_parser_is_strict() {
-        assert_eq!(parse_size("1280x800").unwrap(), (1280, 800));
-        assert!(parse_size("1280X800").is_err());
-        assert!(parse_size("8193x800").is_err());
-    }
 
     #[test]
     fn human_input_socket_scope_is_narrow() {

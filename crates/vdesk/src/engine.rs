@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _, PermissionsExt as _};
+use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -48,7 +48,7 @@ impl Engine {
         };
         for kind in candidates {
             let name = kind.to_string();
-            if let Some(executable) = find_in_path(&name) {
+            if let Some(executable) = crate::find_in_path(&name) {
                 return Ok(Self { kind: *kind, executable });
             }
         }
@@ -508,15 +508,6 @@ fn concise(bytes: &[u8]) -> String {
 
 fn utf8_path(path: &Path) -> Result<&str> {
     path.to_str().with_context(|| format!("path is not valid UTF-8: {}", path.display()))
-}
-
-fn find_in_path(command: &str) -> Option<PathBuf> {
-    let search = std::env::var_os("PATH")?;
-    std::env::split_paths(&search).map(|directory| directory.join(command)).find(|candidate| {
-        candidate
-            .metadata()
-            .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
-    })
 }
 
 #[cfg(test)]
