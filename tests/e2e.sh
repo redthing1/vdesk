@@ -127,6 +127,18 @@ VDESK_STATE_DIR="$state" "$binary" --session "$session" key CTRL+A
 VDESK_STATE_DIR="$state" "$binary" --session "$session" key CTRL+C
 sleep 0.3
 test "$(VDESK_STATE_DIR="$state" "$binary" --session "$session" clipboard get)" = 'Unicode — café ✓'
+VDESK_STATE_DIR="$state" "$binary" --session "$session" key backspace
+VDESK_STATE_DIR="$state" "$binary" --session "$session" type "$(printf 'line1\nline2X')"
+VDESK_STATE_DIR="$state" "$binary" --session "$session" key BackSpace
+VDESK_STATE_DIR="$state" "$binary" --session "$session" key ArrowLeft
+VDESK_STATE_DIR="$state" "$binary" --session "$session" type '!'
+sleep 0.2
+VDESK_STATE_DIR="$state" "$binary" --session "$session" key Control+A
+VDESK_STATE_DIR="$state" "$binary" --session "$session" key ctrl+c
+sleep 0.2
+test "$(VDESK_STATE_DIR="$state" "$binary" --session "$session" clipboard get)" = "$(printf 'line1\nline!2')"
+VDESK_STATE_DIR="$state" "$binary" --json --session "$session" key NOTAREALKEYSYM \
+    | jq -e '.status == "failed" and .failed == 1 and .actions[0].delivery == "refused"' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" windows \
     | jq -e '.windows | any(.title | contains("Mousepad"))' >/dev/null
 VDESK_STATE_DIR="$state" "$binary" --json --session "$session" a11y \

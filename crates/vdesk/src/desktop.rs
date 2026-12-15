@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
@@ -120,14 +121,22 @@ impl X11Driver {
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .with_context(|| format!("start xdotool for {operation}"))?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(status) = child.try_wait().context("poll xdotool")? {
-                if status.success() {
+                let mut stderr = Vec::new();
+                if let Some(pipe) = child.stderr.take() {
+                    let _ = pipe.take(4096).read_to_end(&mut stderr);
+                }
+                let stderr_text = String::from_utf8_lossy(&stderr);
+                if status.success() && !xdotool_reported_unknown_key(&stderr_text) {
                     return Ok(());
+                }
+                if xdotool_reported_unknown_key(&stderr_text) {
+                    bail!("xdotool rejected an unknown key name during {operation}");
                 }
                 bail!("xdotool could not complete {operation}");
             }
@@ -179,8 +188,122 @@ impl X11Driver {
         }
     }
 
+    fn normalize_key(key: &str) -> Cow<'_, str> {
+        if let [byte] = key.as_bytes() {
+            return if byte.is_ascii_uppercase() {
+                Cow::Owned(key.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(key)
+            };
+        }
+
+        if let Some(rest) = key.strip_prefix(['f', 'F'])
+            && !rest.starts_with('0')
+            && let Ok(number) = rest.parse::<u8>()
+            && (1..=24).contains(&number)
+        {
+            return Cow::Owned(format!("F{number}"));
+        }
+
+        let folded: String = key
+            .bytes()
+            .filter(|byte| !matches!(byte, b'_' | b'-'))
+            .map(|byte| char::from(byte.to_ascii_lowercase()))
+            .collect();
+
+        if let Some(digit) = folded.strip_prefix("kp").or_else(|| folded.strip_prefix("numpad"))
+            && let [byte @ b'0'..=b'9'] = digit.as_bytes()
+        {
+            return Cow::Owned(format!("KP_{}", char::from(*byte)));
+        }
+
+        let canonical = match folded.as_str() {
+            "ctrl" | "control" => "ctrl",
+            "controll" | "ctrll" | "lctrl" | "leftctrl" | "leftcontrol" | "controlleft" => {
+                "Control_L"
+            }
+            "controlr" | "ctrlr" | "rctrl" | "rightctrl" | "rightcontrol" | "controlright" => {
+                "Control_R"
+            }
+            "alt" | "option" | "opt" => "alt",
+            "altl" | "lalt" | "leftalt" | "altleft" | "leftoption" | "optionleft" => "Alt_L",
+            "altr" | "ralt" | "rightalt" | "altright" | "rightoption" | "optionright" => "Alt_R",
+            "shift" => "shift",
+            "shiftl" | "lshift" | "leftshift" | "shiftleft" => "Shift_L",
+            "shiftr" | "rshift" | "rightshift" | "shiftright" => "Shift_R",
+            "super" | "win" | "windows" | "cmd" | "command" | "gui" => "super",
+            "superl" | "lsuper" | "leftsuper" | "superleft" | "leftwin" | "winleft" | "leftcmd"
+            | "cmdleft" | "leftmeta" | "metaleft" => "Super_L",
+            "superr" | "rsuper" | "rightsuper" | "superright" | "rightwin" | "winright"
+            | "rightcmd" | "cmdright" | "rightmeta" | "metaright" => "Super_R",
+            "meta" => "meta",
+            "enter" | "return" => "Return",
+            "esc" | "escape" => "Escape",
+            "tab" => "Tab",
+            "backtab" | "isolefttab" => "ISO_Left_Tab",
+            "space" | "spacebar" => "space",
+            "backspace" | "bs" => "BackSpace",
+            "delete" | "del" => "Delete",
+            "insert" | "ins" => "Insert",
+            "home" => "Home",
+            "end" => "End",
+            "pageup" | "pgup" | "prior" => "Page_Up",
+            "pagedown" | "pgdn" | "pgdown" | "next" => "Page_Down",
+            "up" | "arrowup" => "Up",
+            "down" | "arrowdown" => "Down",
+            "left" | "arrowleft" => "Left",
+            "right" | "arrowright" => "Right",
+            "capslock" => "Caps_Lock",
+            "numlock" => "Num_Lock",
+            "scrolllock" => "Scroll_Lock",
+            "print" | "printscreen" | "prtsc" | "prtscr" => "Print",
+            "pause" | "break" => "Pause",
+            "menu" | "contextmenu" => "Menu",
+            "kpenter" | "numpadenter" => "KP_Enter",
+            "kpadd" | "numpadadd" => "KP_Add",
+            "kpsubtract" | "numpadsubtract" => "KP_Subtract",
+            "kpmultiply" | "numpadmultiply" => "KP_Multiply",
+            "kpdivide" | "numpaddivide" => "KP_Divide",
+            "kpdecimal" | "numpaddecimal" => "KP_Decimal",
+            "plus" => "plus",
+            "minus" | "dash" => "minus",
+            "equal" | "equals" => "equal",
+            "underscore" => "underscore",
+            "comma" => "comma",
+            "period" | "dot" => "period",
+            "slash" => "slash",
+            "backslash" => "backslash",
+            "semicolon" => "semicolon",
+            "colon" => "colon",
+            "apostrophe" | "quote" => "apostrophe",
+            "quotedbl" => "quotedbl",
+            "grave" | "backquote" | "backtick" => "grave",
+            "asciitilde" | "tilde" => "asciitilde",
+            "bracketleft" => "bracketleft",
+            "bracketright" => "bracketright",
+            "braceleft" => "braceleft",
+            "braceright" => "braceright",
+            "parenleft" => "parenleft",
+            "parenright" => "parenright",
+            "exclam" => "exclam",
+            "at" => "at",
+            "numbersign" => "numbersign",
+            "dollar" => "dollar",
+            "percent" => "percent",
+            "asciicircum" => "asciicircum",
+            "ampersand" => "ampersand",
+            "asterisk" => "asterisk",
+            "less" => "less",
+            "greater" => "greater",
+            "question" => "question",
+            "bar" => "bar",
+            _ => return Cow::Borrowed(key),
+        };
+        Cow::Borrowed(canonical)
+    }
+
     fn key_chord(keys: &[String]) -> String {
-        keys.iter().map(|key| key.to_ascii_lowercase()).collect::<Vec<_>>().join("+")
+        keys.iter().map(|key| Self::normalize_key(key)).collect::<Vec<_>>().join("+")
     }
 
     fn capture_x11(&self, request: &CaptureRequest) -> Result<DriverCapture> {
@@ -353,6 +476,28 @@ impl X11Driver {
         Ok(windows)
     }
 
+    fn type_ascii(&self, text: &str, delay_ms: u64) -> Result<()> {
+        let lines = split_ascii_lines(text);
+        let delay = delay_ms.to_string();
+        for (index, line) in lines.iter().enumerate() {
+            if !line.is_empty() {
+                let args: Vec<OsString> = vec![
+                    "type".into(),
+                    "--clearmodifiers".into(),
+                    "--delay".into(),
+                    delay.as_str().into(),
+                    "--".into(),
+                    line.as_str().into(),
+                ];
+                self.run_xdotool(args, "text input")?;
+            }
+            if index + 1 < lines.len() {
+                self.run_xdotool(["key", "--clearmodifiers", "Return"], "text newline")?;
+            }
+        }
+        Ok(())
+    }
+
     fn paste_text(&self, text: &str) -> Result<()> {
         self.write_clipboard(text)?;
         let deadline = Instant::now() + Duration::from_secs(2);
@@ -435,15 +580,7 @@ impl DesktopDriver for X11Driver {
             }
             Action::TypeText { text, delay_ms } => {
                 if text.is_ascii() {
-                    let args: Vec<OsString> = vec![
-                        "type".into(),
-                        "--clearmodifiers".into(),
-                        "--delay".into(),
-                        delay_ms.to_string().into(),
-                        "--".into(),
-                        text.into(),
-                    ];
-                    self.run_xdotool(args, "text input")
+                    self.type_ascii(text, *delay_ms)
                 } else {
                     self.paste_text(text)
                 }
@@ -459,20 +596,30 @@ impl DesktopDriver for X11Driver {
                 "key press",
             ),
             Action::KeyDown { key } => {
-                self.run_xdotool(["keydown", &key.to_ascii_lowercase()], "key down")
+                self.run_xdotool(["keydown", Self::normalize_key(key).as_ref()], "key down")
             }
             Action::KeyUp { key } => {
-                self.run_xdotool(["keyup", &key.to_ascii_lowercase()], "key up")
+                self.run_xdotool(["keyup", Self::normalize_key(key).as_ref()], "key up")
             }
             Action::Hold { keys, duration_ms } => {
-                for key in keys {
-                    self.run_xdotool(["keydown", &key.to_ascii_lowercase()], "hold key down")?;
-                }
-                thread::sleep(Duration::from_millis(*duration_ms));
+                let mut pressed = Vec::with_capacity(keys.len());
                 let mut result = Ok(());
-                for key in keys.iter().rev() {
+                for key in keys {
+                    let normalized = Self::normalize_key(key);
                     if let Err(error) =
-                        self.run_xdotool(["keyup", &key.to_ascii_lowercase()], "hold key up")
+                        self.run_xdotool(["keydown", normalized.as_ref()], "hold key down")
+                    {
+                        result = Err(error);
+                        break;
+                    }
+                    pressed.push(normalized);
+                }
+                if result.is_ok() {
+                    thread::sleep(Duration::from_millis(*duration_ms));
+                }
+                for key in pressed.iter().rev() {
+                    if let Err(error) = self.run_xdotool(["keyup", key.as_ref()], "hold key up")
+                        && result.is_ok()
                     {
                         result = Err(error);
                     }
@@ -608,6 +755,15 @@ impl DesktopDriver for X11Driver {
     }
 }
 
+fn xdotool_reported_unknown_key(stderr: &str) -> bool {
+    stderr.contains("No such key name")
+}
+
+fn split_ascii_lines(text: &str) -> Vec<String> {
+    let normalized = text.replace("\r\n", "\n");
+    normalized.split(['\n', '\r']).map(str::to_owned).collect()
+}
+
 fn atom<C: Connection>(connection: &C, name: &[u8]) -> Result<Atom> {
     connection
         .intern_atom(false, name)
@@ -737,5 +893,75 @@ mod tests {
     #[test]
     fn key_chords_are_deterministic() {
         assert_eq!(X11Driver::key_chord(&["CTRL".into(), "S".into()]), "ctrl+s");
+        assert_eq!(
+            X11Driver::key_chord(&["Control".into(), "Shift".into(), "V".into()]),
+            "ctrl+shift+v"
+        );
+        assert_eq!(X11Driver::key_chord(&["Alt".into(), "f4".into()]), "alt+F4");
+        assert_eq!(X11Driver::key_chord(&["Cmd".into(), "ArrowLeft".into()]), "super+Left");
+        assert_eq!(X11Driver::key_chord(&["CTRL".into(), "PLUS".into()]), "ctrl+plus");
+    }
+
+    #[test]
+    fn key_normalization_preserves_x11_case_and_maps_common_aliases() {
+        for (input, expected) in [
+            ("Enter", "Return"),
+            ("return", "Return"),
+            ("ESC", "Escape"),
+            ("escape", "Escape"),
+            ("backspace", "BackSpace"),
+            ("BackSpace", "BackSpace"),
+            ("tab", "Tab"),
+            ("BackTab", "ISO_Left_Tab"),
+            ("Space", "space"),
+            ("del", "Delete"),
+            ("ins", "Insert"),
+            ("home", "Home"),
+            ("END", "End"),
+            ("PageUp", "Page_Up"),
+            ("page-up", "Page_Up"),
+            ("pgdn", "Page_Down"),
+            ("ArrowUp", "Up"),
+            ("arrow_down", "Down"),
+            ("left", "Left"),
+            ("RIGHT", "Right"),
+            ("f1", "F1"),
+            ("F12", "F12"),
+            ("f24", "F24"),
+            ("KP_Enter", "KP_Enter"),
+            ("numpad5", "KP_5"),
+            ("Control_L", "Control_L"),
+            ("RightShift", "Shift_R"),
+            ("Option", "alt"),
+            ("Windows", "super"),
+            ("Equals", "equal"),
+            ("Backtick", "grave"),
+            ("BracketLeft", "bracketleft"),
+            ("A", "a"),
+            ("9", "9"),
+            // Unknown explicit X11 keysyms preserve their exact case.
+            ("XF86AudioRaiseVolume", "XF86AudioRaiseVolume"),
+            ("ISO_Level3_Shift", "ISO_Level3_Shift"),
+            ("F0", "F0"),
+            ("F25", "F25"),
+        ] {
+            assert_eq!(X11Driver::normalize_key(input), expected, "normalize_key({input:?})");
+        }
+    }
+
+    #[test]
+    fn xdotool_unknown_key_diagnostic_is_detected() {
+        assert!(xdotool_reported_unknown_key(
+            "(symbol) No such key name 'NOTAREALKEYSYM'. Ignoring it.\n"
+        ));
+        assert!(!xdotool_reported_unknown_key(""));
+    }
+
+    #[test]
+    fn ascii_line_splitting_preserves_newlines() {
+        assert_eq!(split_ascii_lines("hello"), vec!["hello"]);
+        assert_eq!(split_ascii_lines("a\nb\tc"), vec!["a", "b\tc"]);
+        assert_eq!(split_ascii_lines("a\r\nb\r\n"), vec!["a", "b", ""]);
+        assert_eq!(split_ascii_lines("\n"), vec!["", ""]);
     }
 }
